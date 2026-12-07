@@ -28,3 +28,11 @@ export function toLocalInputValue(value) {
   const pad = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
+
+export function defaultTimeOnDateChange(currentValue, nextValue) {
+  if (!nextValue) return nextValue;
+  if (nextValue.slice(0, 10) !== (currentValue || "").slice(0, 10)) {
+    return `${nextValue.slice(0, 10)}T19:00`;
+  }
+  return nextValue;
+}

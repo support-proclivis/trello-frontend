@@ -34,6 +34,14 @@ export default function Dashboard({ user }) {
   const [openingCardId, setOpeningCardId] = useState(null);
   const [selectedCard, setSelectedCard] = useState(null);
   const [cardDetailError, setCardDetailError] = useState("");
+  const [moduleWorkspace, setModuleWorkspace] = useState(null);
+  const [workspaceModules, setWorkspaceModules] = useState([]);
+  const [moduleName, setModuleName] = useState("");
+  const [editingModuleId, setEditingModuleId] = useState(null);
+  const [editingModuleName, setEditingModuleName] = useState("");
+  const [moduleLoading, setModuleLoading] = useState(false);
+  const [moduleSaving, setModuleSaving] = useState(false);
+  const [moduleError, setModuleError] = useState("");
 
   function istToday() {
     const parts = new Intl.DateTimeFormat("en-CA", {
@@ -75,6 +83,26 @@ export default function Dashboard({ user }) {
   }, []);
 
   useEffect(() => {
+    if (!moduleWorkspace) return undefined;
+    let active = true;
+    setModuleLoading(true);
+    setModuleError("");
+    api(`/api/workspaces/${moduleWorkspace.id}/modules`)
+      .then((modules) => {
+        if (active) setWorkspaceModules(modules);
+      })
+      .catch((e) => {
+        if (active) setModuleError(e.message);
+      })
+      .finally(() => {
+        if (active) setModuleLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [moduleWorkspace]);
+
+  useEffect(() => {
     if (!dueTodayOpen) return;
     let active = true;
     const today = istToday();
@@ -104,6 +132,67 @@ export default function Dashboard({ user }) {
     const card = board.lists.flatMap((list) => list.cards).find((item) => item.id === cardId);
     if (!card) throw new Error("This card is no longer available.");
     setSelectedCard({ board, card });
+  }
+
+  async function createWorkspaceModule(event) {
+    event.preventDefault();
+    if (!moduleWorkspace || !moduleName.trim() || moduleSaving) return;
+    setModuleSaving(true);
+    setModuleError("");
+    try {
+      const created = await api(`/api/workspaces/${moduleWorkspace.id}/modules`, {
+        method: "POST",
+        body: JSON.stringify({ name: moduleName.trim() }),
+      });
+      setWorkspaceModules((current) => sortAlphabetically([...current, created], (module) => module.name));
+      setModuleName("");
+    } catch (e) {
+      setModuleError(e.message);
+    } finally {
+      setModuleSaving(false);
+    }
+  }
+
+  async function updateWorkspaceModule(event) {
+    event.preventDefault();
+    if (!editingModuleId || !editingModuleName.trim() || moduleSaving) return;
+    setModuleSaving(true);
+    setModuleError("");
+    try {
+      const updated = await api(`/api/modules/${editingModuleId}`, {
+        method: "PUT",
+        body: JSON.stringify({ name: editingModuleName.trim() }),
+      });
+      setWorkspaceModules((current) => sortAlphabetically(
+        current.map((module) => module.id === updated.id ? updated : module),
+        (module) => module.name,
+      ));
+      setEditingModuleId(null);
+      setEditingModuleName("");
+    } catch (e) {
+      setModuleError(e.message);
+    } finally {
+      setModuleSaving(false);
+    }
+  }
+
+  async function deleteWorkspaceModule(module) {
+    if (!moduleWorkspace || moduleSaving) return;
+    if (!window.confirm(`Delete "${module.name}"? Its tag will be removed from all assigned cards.`)) return;
+    setModuleSaving(true);
+    setModuleError("");
+    try {
+      await api(`/api/modules/${module.id}`, { method: "DELETE" });
+      setWorkspaceModules((current) => current.filter((item) => item.id !== module.id));
+      if (editingModuleId === module.id) {
+        setEditingModuleId(null);
+        setEditingModuleName("");
+      }
+    } catch (e) {
+      setModuleError(e.message);
+    } finally {
+      setModuleSaving(false);
+    }
   }
 
   async function openDueTodayCard(card) {
@@ -555,6 +644,19 @@ export default function Dashboard({ user }) {
                   {ws.role === "workspace_admin" && (
                     <>
                       <button className="btn ghost small" onClick={() => openCardSearch(ws)}>Search cards</button>
+                      <button
+                        className="btn ghost small"
+                        onClick={() => {
+                          setModuleWorkspace(ws);
+                          setWorkspaceModules([]);
+                          setModuleName("");
+                          setEditingModuleId(null);
+                          setEditingModuleName("");
+                          setModuleError("");
+                        }}
+                      >
+                        Module master
+                      </button>
                       <Link className="btn ghost small" to={`/workspaces/${ws.id}/members`}>Manage members</Link>
                     </>
                   )}
@@ -711,6 +813,107 @@ export default function Dashboard({ user }) {
               <button type="button" className="btn ghost" onClick={closeBoardForm}>Cancel</button>
             </div>
           </form>
+        </div>
+      )}
+      {moduleWorkspace && (
+        <div className="modal-backdrop" onClick={() => setModuleWorkspace(null)}>
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="module-master-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="h-row">
+              <div>
+                <h2 id="module-master-title">Module master</h2>
+                <div className="muted">{moduleWorkspace.name} · available on its boards</div>
+              </div>
+              <button className="btn ghost small" type="button" onClick={() => setModuleWorkspace(null)}>Close</button>
+            </div>
+            <form onSubmit={createWorkspaceModule}>
+              <div className="field">
+                <label htmlFor="module-master-name">Module name</label>
+                <input
+                  id="module-master-name"
+                  value={moduleName}
+                  onChange={(event) => setModuleName(event.target.value)}
+                  maxLength={120}
+                  required
+                />
+              </div>
+              <button className="btn" type="submit" disabled={moduleSaving || !moduleName.trim()}>
+                {moduleSaving ? "Creating..." : "Create module"}
+              </button>
+            </form>
+            {moduleError && <div className="error" role="alert">{moduleError}</div>}
+            <h3>Available modules</h3>
+            {moduleLoading ? (
+              <div className="muted">Loading modules...</div>
+            ) : workspaceModules.length ? (
+              <div className="module-master-list">
+                {workspaceModules.map((module) => (
+                  <div className="module-master-item" key={module.id}>
+                    {editingModuleId === module.id ? (
+                      <form className="module-master-edit" onSubmit={updateWorkspaceModule}>
+                        <input
+                          aria-label={`Module name for ${module.name}`}
+                          value={editingModuleName}
+                          onChange={(event) => setEditingModuleName(event.target.value)}
+                          maxLength={120}
+                          required
+                          autoFocus
+                        />
+                        <button className="btn small" type="submit" disabled={moduleSaving || !editingModuleName.trim()}>
+                          {moduleSaving ? "Saving..." : "Save"}
+                        </button>
+                        <button
+                          className="btn ghost small"
+                          type="button"
+                          disabled={moduleSaving}
+                          onClick={() => {
+                            setEditingModuleId(null);
+                            setEditingModuleName("");
+                            setModuleError("");
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <span className="module-tag">{module.name}</span>
+                        <button
+                          className="btn ghost small"
+                          type="button"
+                          aria-label={`Edit ${module.name}`}
+                          disabled={moduleSaving}
+                          onClick={() => {
+                            setEditingModuleId(module.id);
+                            setEditingModuleName(module.name);
+                            setModuleError("");
+                          }}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          className="btn danger small"
+                          type="button"
+                          aria-label={`Delete ${module.name}`}
+                          disabled={moduleSaving}
+                          onClick={() => void deleteWorkspaceModule(module)}
+                        >
+                          Delete
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="muted">No modules have been created yet.</div>
+            )}
+          </div>
         </div>
       )}
     </div>

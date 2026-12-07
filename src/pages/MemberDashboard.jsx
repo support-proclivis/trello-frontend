@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { parseServerDate } from "../dates";
+import { defaultTimeOnDateChange, parseServerDate } from "../dates";
 import Topbar from "../components/Topbar.jsx";
 import { CardModal } from "./BoardPage.jsx";
 
@@ -32,10 +32,14 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
   const [dateTo, setDateTo] = useState("");
   const [listOptions, setListOptions] = useState([]);
   const [selectedListNames, setSelectedListNames] = useState(null);
+  const [moduleOptions, setModuleOptions] = useState([]);
+  const [selectedModuleNames, setSelectedModuleNames] = useState([]);
   const [listOptionsLoading, setListOptionsLoading] = useState(true);
   const [listOptionsError, setListOptionsError] = useState("");
   const [showListFilter, setShowListFilter] = useState(false);
+  const [showModuleFilter, setShowModuleFilter] = useState(false);
   const listFilterRef = useRef(null);
+  const moduleFilterRef = useRef(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
@@ -95,8 +99,17 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
         const names = [...new Set(boards.flatMap((board) => (
           (board.lists || []).map((list) => list.name?.trim()).filter(Boolean)
         )))].sort((left, right) => left.localeCompare(right));
+        const modulesByName = new Map();
+        for (const module of boards.flatMap((board) => board.modules || [])) {
+          const name = module.name?.trim();
+          if (name && !modulesByName.has(name.toLowerCase())) {
+            modulesByName.set(name.toLowerCase(), name);
+          }
+        }
         setListOptions(names);
         setSelectedListNames(defaultSelectedListNames(names));
+        setModuleOptions([...modulesByName.values()].sort((left, right) => left.localeCompare(right)));
+        setSelectedModuleNames([]);
       })
       .catch((e) => {
         if (active) setListOptionsError(e.message);
@@ -117,6 +130,15 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
     document.addEventListener("pointerdown", closeOnOutsideClick);
     return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
   }, [showListFilter]);
+
+  useEffect(() => {
+    if (!showModuleFilter) return undefined;
+    function closeOnOutsideClick(event) {
+      if (!moduleFilterRef.current?.contains(event.target)) setShowModuleFilter(false);
+    }
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
+  }, [showModuleFilter]);
 
   async function loadSelectedBoard(boardId, cardId) {
     const params = viewedMember?.id
@@ -229,6 +251,9 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
   const selectedBoard = createBoards.find((board) => String(board.id) === createBoardId);
   const visibleCards = cards.filter((card) => (
     query.trim() || dateFrom || dateTo || selectedListNames === null || selectedListNames.includes(card.list_name)
+  ) && (
+    !selectedModuleNames.length
+    || (card.modules || []).some((module) => selectedModuleNames.includes(module.name.toLowerCase()))
   ));
 
   return (
@@ -302,6 +327,45 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
               </div>
             )}
           </div>
+          <div className="member-task-list-filter" ref={moduleFilterRef}>
+            <span>Module name</span>
+            <button
+              type="button"
+              className="search member-filter-trigger"
+              aria-label="Filter cards by module name"
+              aria-expanded={showModuleFilter}
+              aria-haspopup="listbox"
+              onClick={() => setShowModuleFilter((open) => !open)}
+            >
+              {listOptionsLoading
+                ? "Loading modules..."
+                : `Modules (${selectedModuleNames.length}/${moduleOptions.length})`}
+              <span aria-hidden="true">{showModuleFilter ? "▴" : "▾"}</span>
+            </button>
+            {showModuleFilter && (
+              <div className="member-filter-options" role="listbox" aria-label="Filter cards by module name" aria-multiselectable="true">
+                {listOptionsLoading && <div className="member-filter-empty">Loading module names...</div>}
+                {listOptionsError && <div className="member-filter-empty">Module names unavailable.</div>}
+                {!listOptionsLoading && !listOptionsError && moduleOptions.map((name) => (
+                  <label className="member-filter-option" key={name}>
+                    <input
+                      type="checkbox"
+                      checked={selectedModuleNames.includes(name.toLowerCase())}
+                      onChange={() => setSelectedModuleNames((selected) => (
+                        selected.includes(name.toLowerCase())
+                          ? selected.filter((selectedName) => selectedName !== name.toLowerCase())
+                          : [...selected, name.toLowerCase()]
+                      ))}
+                    />
+                    <span>{name}</span>
+                  </label>
+                ))}
+                {!listOptionsLoading && !listOptionsError && !moduleOptions.length && (
+                  <div className="member-filter-empty">No modules available.</div>
+                )}
+              </div>
+            )}
+          </div>
           <button
             type="button"
             className="btn ghost member-task-reset"
@@ -309,6 +373,7 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
               setQuery("");
               setDateFrom("");
               setDateTo("");
+              setSelectedModuleNames([]);
               if (!listOptionsLoading && !listOptionsError) {
                 setSelectedListNames(defaultSelectedListNames(listOptions));
               }
@@ -319,7 +384,7 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
         </section>
 
         {error && <div className="error member-dashboard-error">{error}</div>}
-        {listOptionsError && <div className="error member-dashboard-error">Could not load list filters: {listOptionsError}</div>}
+        {listOptionsError && <div className="error member-dashboard-error">Could not load board filters: {listOptionsError}</div>}
         {detailError && <div className="error member-dashboard-error">{detailError}</div>}
         <section className="panel member-task-resource" aria-labelledby="member-task-resource-title">
           <div className="member-task-resource-heading">
@@ -494,7 +559,7 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
                     id="member-create-due-date"
                     type="datetime-local"
                     value={newCardDueDate}
-                    onChange={(event) => setNewCardDueDate(event.target.value)}
+                    onChange={(event) => setNewCardDueDate(defaultTimeOnDateChange(newCardDueDate, event.target.value))}
                     required
                   />
                 </div>

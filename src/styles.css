@@ -204,7 +204,7 @@ a { color: inherit; text-decoration: none; }
 .member-card-create-modal { width: min(520px, 100%); }
 .member-card-create-modal h2 { margin: 0; }
 .member-dashboard-controls {
-  display: grid; grid-template-columns: minmax(240px, 1fr) repeat(2, minmax(150px, 190px)) minmax(160px, 210px) auto;
+  display: grid; grid-template-columns: minmax(240px, 1fr) repeat(2, minmax(150px, 190px)) repeat(2, minmax(160px, 210px)) auto;
   align-items: end; gap: 12px; margin-bottom: 18px;
 }
 .member-dashboard-controls label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -330,6 +330,11 @@ a { color: inherit; text-decoration: none; }
 .labels { display: flex; flex-wrap: wrap; gap: 4px; }
 .label { height: 8px; min-width: 42px; border-radius: 99px; }
 .label.chip { height: auto; padding: 3px 8px; font-size: 11px; color: #081018; font-weight: 700; }
+.module-tag { display: inline-flex; align-items: center; padding: 3px 8px; border: 1px solid var(--accent); border-radius: 999px; color: var(--text); font-size: 11px; font-weight: 600; }
+.module-master-list { display: grid; gap: 6px; }
+.module-master-item, .module-master-edit { display: flex; align-items: center; gap: 8px; }
+.module-master-edit { flex: 1; }
+.module-master-edit input { flex: 1; min-width: 0; }
 .prio { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; }
 .prio.critical { color: #fb7185; }
 .prio.high { color: #fb923c; }
@@ -418,6 +423,7 @@ a { color: inherit; text-decoration: none; }
 .member-select-empty { padding: 8px; color: var(--muted); font-size: 12px; }
 .member-filter { position: relative; }
 .member-filter-trigger { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
+.top-actions .module-filter-trigger { width: 140px; min-width: 140px; }
 .member-filter-options {
   position: absolute; z-index: 25; top: calc(100% + 4px); left: 0; min-width: 100%; width: max-content;
   max-width: min(280px, calc(100vw - 24px)); max-height: 260px; overflow-y: auto;
