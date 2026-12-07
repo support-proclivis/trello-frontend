@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, apiDownload } from "../api";
-import { formatISTDateTime, parseServerDate, toLocalInputValue } from "../dates";
+import { defaultTimeOnDateChange, formatISTDateTime, parseServerDate, toLocalInputValue } from "../dates";
 import { sortAlphabetically } from "../sorting.js";
 import Topbar from "../components/Topbar.jsx";
 
@@ -158,6 +158,7 @@ export default function BoardPage({ user }) {
   const navigate = useNavigate();
   const boardSwitcherRef = useRef(null);
   const memberFilterRef = useRef(null);
+  const moduleFilterRef = useRef(null);
   const [board, setBoard] = useState(null);
   const [accessibleBoards, setAccessibleBoards] = useState([]);
   const [boardSwitcherError, setBoardSwitcherError] = useState("");
@@ -166,7 +167,9 @@ export default function BoardPage({ user }) {
   const [prio, setPrio] = useState("");
   const [labelId, setLabelId] = useState("");
   const [memberFilterIds, setMemberFilterIds] = useState([]);
+  const [moduleFilterIds, setModuleFilterIds] = useState([]);
   const [showMemberFilter, setShowMemberFilter] = useState(false);
+  const [showModuleFilter, setShowModuleFilter] = useState(false);
   const [card, setCard] = useState(null);
   const [newList, setNewList] = useState("");
   const [error, setError] = useState("");
@@ -197,6 +200,15 @@ export default function BoardPage({ user }) {
     document.addEventListener("pointerdown", closeOnOutsideClick);
     return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
   }, [showMemberFilter]);
+
+  useEffect(() => {
+    if (!showModuleFilter) return undefined;
+    function closeOnOutsideClick(event) {
+      if (!moduleFilterRef.current?.contains(event.target)) setShowModuleFilter(false);
+    }
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
+  }, [showModuleFilter]);
 
   async function load() {
     const [b, boardReport] = await Promise.all([
@@ -240,10 +252,11 @@ export default function BoardPage({ user }) {
         if (prio && c.priority !== prio) return false;
         if (labelId && !c.labels.some((x) => String(x.id) === String(labelId))) return false;
         if (memberFilterIds.length && !c.members.some((member) => memberFilterIds.includes(member.id))) return false;
+        if (moduleFilterIds.length && !(c.modules || []).some((module) => moduleFilterIds.includes(module.id))) return false;
         return true;
       }),
     }));
-  }, [lists, filter, prio, labelId, memberFilterIds]);
+  }, [lists, filter, prio, labelId, memberFilterIds, moduleFilterIds]);
 
   async function addList(e) {
     e.preventDefault();
@@ -350,6 +363,47 @@ export default function BoardPage({ user }) {
               <option value="">All labels</option>
               {sortAlphabetically(board.labels, (label) => label.name).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
             </select>
+            <div className="member-filter" ref={moduleFilterRef}>
+              <button
+                type="button"
+                className="search member-filter-trigger module-filter-trigger"
+                aria-label="Filter cards by module"
+                aria-expanded={showModuleFilter}
+                aria-haspopup="listbox"
+                onClick={() => setShowModuleFilter((open) => !open)}
+              >
+                {moduleFilterIds.length
+                  ? `${moduleFilterIds.length} module${moduleFilterIds.length === 1 ? "" : "s"}`
+                  : "All modules"}
+                <span aria-hidden="true">{showModuleFilter ? "▴" : "▾"}</span>
+              </button>
+              {showModuleFilter && (
+                <div className="member-filter-options" role="listbox" aria-label="Filter cards by module" aria-multiselectable="true">
+                  {sortAlphabetically(board.modules || [], (module) => module.name).map((module) => (
+                    <label className="member-filter-option" key={module.id}>
+                      <input
+                        type="checkbox"
+                        checked={moduleFilterIds.includes(module.id)}
+                        onChange={() => setModuleFilterIds((selected) => (
+                          selected.includes(module.id)
+                            ? selected.filter((moduleId) => moduleId !== module.id)
+                            : [...selected, module.id]
+                        ))}
+                      />
+                      <span>{module.name}</span>
+                    </label>
+                  ))}
+                  {!(board.modules || []).length && (
+                    <div className="member-filter-empty">No modules available.</div>
+                  )}
+                  {!!moduleFilterIds.length && (
+                    <button className="btn ghost small" type="button" onClick={() => setModuleFilterIds([])}>
+                      Clear modules
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
             <div className="member-filter" ref={memberFilterRef}>
               <button
                 type="button"
@@ -657,11 +711,11 @@ function BoardExportModal({ boardId, boardName, lists, allLists, filter, priorit
             </label>
             <label>
               <span>Start date and time</span>
-              <input type="datetime-local" value={startDateTime} onChange={(event) => setStartDateTime(event.target.value)} />
+              <input type="datetime-local" value={startDateTime} onChange={(event) => setStartDateTime(defaultTimeOnDateChange(startDateTime, event.target.value))} />
             </label>
             <label>
               <span>End date and time</span>
-              <input type="datetime-local" value={endDateTime} onChange={(event) => setEndDateTime(event.target.value)} />
+              <input type="datetime-local" value={endDateTime} onChange={(event) => setEndDateTime(defaultTimeOnDateChange(endDateTime, event.target.value))} />
             </label>
           </div>
           {invalidDateRange && <div className="error" role="alert">Start date/time must be before or equal to end date/time.</div>}
@@ -1032,6 +1086,7 @@ function ListColumn({
             >
               <div className="labels">
                 {c.labels.map((l) => <span key={l.id} className="label" style={{ background: l.color }} />)}
+                {(c.modules || []).map((module) => <span key={module.id} className="module-tag">{module.name}</span>)}
               </div>
               <div className="card-title-row">
                 <button
@@ -1091,7 +1146,7 @@ function ListColumn({
           type="datetime-local"
           aria-label="Due date"
           value={dueDate}
-          onChange={(e) => setDueDate(e.target.value)}
+          onChange={(e) => setDueDate(defaultTimeOnDateChange(dueDate, e.target.value))}
           required
         />
         <button className="btn small" disabled={!title.trim() || !dueDate}>Add</button>
@@ -1113,14 +1168,18 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
   const [priority, setPriority] = useState(card.priority);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [updatingModules, setUpdatingModules] = useState(false);
   const [showTransfer, setShowTransfer] = useState(false);
   const [showMemberOptions, setShowMemberOptions] = useState(false);
+  const [showModuleOptions, setShowModuleOptions] = useState(false);
   const [transferError, setTransferError] = useState("");
   const [transferring, setTransferring] = useState(false);
   const [updatingCompletion, setUpdatingCompletion] = useState(false);
   const commentTextareaRef = useRef(null);
   const descriptionTextareaRef = useRef(null);
   const memberSelectRef = useRef(null);
+  const moduleSelectRef = useRef(null);
+  const selectedModules = card.modules || [];
   const watching = card.watchers?.includes(user?.id);
 
   useEffect(() => {
@@ -1131,6 +1190,15 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
     document.addEventListener("pointerdown", closeOnOutsideClick);
     return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
   }, [showMemberOptions]);
+
+  useEffect(() => {
+    if (!showModuleOptions) return undefined;
+    function closeOnOutsideClick(event) {
+      if (!moduleSelectRef.current?.contains(event.target)) setShowModuleOptions(false);
+    }
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
+  }, [showModuleOptions]);
 
   useLayoutEffect(() => {
     const textarea = descriptionTextareaRef.current;
@@ -1173,6 +1241,27 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
     const has = card.labels.some((l) => l.id === lid);
     await api(`/api/cards/${card.id}/labels/${lid}`, { method: has ? "DELETE" : "POST" });
     onChange();
+  }
+
+  async function toggleModule(moduleId) {
+    if (updatingModules) return;
+    const assigned = card.modules || [];
+    const moduleIds = assigned.some((module) => module.id === moduleId)
+      ? assigned.filter((module) => module.id !== moduleId).map((module) => module.id)
+      : [...assigned.map((module) => module.id), moduleId];
+    setUpdatingModules(true);
+    try {
+      await api(`/api/cards/${card.id}/modules`, {
+        method: "PUT",
+        body: JSON.stringify({ module_ids: moduleIds }),
+      });
+      onError("");
+      await onChange();
+    } catch (e) {
+      onError(e.message);
+    } finally {
+      setUpdatingModules(false);
+    }
   }
 
   async function toggleMember(uid) {
@@ -1401,6 +1490,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
           <div>
             <div className="labels" style={{ marginBottom: 10 }}>
               {card.labels.map((l) => <span key={l.id} className="label chip" style={{ background: l.color }}>{l.name}</span>)}
+              {(card.modules || []).map((module) => <span key={module.id} className="module-tag">{module.name}</span>)}
               {dueInfo && (
                 <span className={`badge${card.status === "done" ? " is-completed" : dueInfo.overdue ? " is-overdue" : dueInfo.today ? " is-today" : ""}`}>
                   {dueInfo.overdue ? "Overdue" : dueInfo.today ? "Due today" : dueInfo.text}
@@ -1496,14 +1586,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
               value={due}
               disabled={!board.can_manage_archived_cards}
               title={board.can_manage_archived_cards ? "Change due date" : "Only admins can change the due date"}
-              onChange={(e) => {
-                const nextDue = e.target.value;
-                if (nextDue && nextDue.slice(0, 10) !== due.slice(0, 10)) {
-                  setDue(`${nextDue.slice(0, 10)}T19:00`);
-                } else {
-                  setDue(nextDue);
-                }
-              }}
+              onChange={(e) => setDue(defaultTimeOnDateChange(due, e.target.value))}
               onBlur={() => {
                 if (due !== toLocalInputValue(card.due_date)) {
                   void save({ due_date: due ? new Date(due).toISOString() : null });
@@ -1573,6 +1656,40 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
                 {card.labels.some((x) => x.id === l.id) ? "Remove" : "Add"} {l.name}
               </button>
             ))}
+            <label className="muted">Modules</label>
+            <div className="member-select" ref={moduleSelectRef}>
+              <button
+                type="button"
+                className="search member-select-trigger"
+                aria-label="Select card modules"
+                aria-expanded={showModuleOptions}
+                aria-haspopup="listbox"
+                onClick={() => setShowModuleOptions((open) => !open)}
+              >
+                {selectedModules.length
+                  ? `${selectedModules.length} module${selectedModules.length === 1 ? "" : "s"} selected`
+                  : "Select modules"}
+                <span aria-hidden="true">{showModuleOptions ? "▴" : "▾"}</span>
+              </button>
+              {showModuleOptions && (
+                <div className="member-select-options" role="listbox" aria-label="Card modules" aria-multiselectable="true">
+                  {sortAlphabetically(board.modules || [], (module) => module.name).map((module) => (
+                    <label className="member-select-option" key={module.id}>
+                      <input
+                        type="checkbox"
+                        checked={selectedModules.some((assigned) => assigned.id === module.id)}
+                        disabled={updatingModules}
+                        onChange={() => void toggleModule(module.id)}
+                      />
+                      <span>{module.name}</span>
+                    </label>
+                  ))}
+                  {!(board.modules || []).length && (
+                    <div className="member-select-empty">No modules available in this workspace.</div>
+                  )}
+                </div>
+              )}
+            </div>
             <button className="btn ghost small" onClick={watch}>{watching ? "Unwatch" : "Watch"}</button>
             <button className="btn danger small" onClick={archiveCard}>Archive card</button>
             <div className="comment-panel">
@@ -1875,6 +1992,7 @@ function CardTransferModal({ card, currentBoardId, error, busy, onClose, onSubmi
   const [title, setTitle] = useState(`${card.title} (copy)`);
   const [keepLabels, setKeepLabels] = useState(true);
   const [keepMembers, setKeepMembers] = useState(true);
+  const [keepModules, setKeepModules] = useState(true);
 
   useEffect(() => {
     api("/api/accessible-boards")
@@ -1908,6 +2026,7 @@ function CardTransferModal({ card, currentBoardId, error, busy, onClose, onSubmi
       title: mode === "copy" ? title : null,
       keep_labels: keepLabels,
       keep_members: keepMembers,
+      keep_modules: keepModules,
     });
   }
 
@@ -1965,6 +2084,10 @@ function CardTransferModal({ card, currentBoardId, error, busy, onClose, onSubmi
             <label className="transfer-check">
               <input type="checkbox" checked={keepLabels} onChange={(e) => setKeepLabels(e.target.checked)} />
               Keep matching labels
+            </label>
+            <label className="transfer-check">
+              <input type="checkbox" checked={keepModules} onChange={(e) => setKeepModules(e.target.checked)} />
+              Keep matching modules
             </label>
             <label className="transfer-check">
               <input type="checkbox" checked={keepMembers} onChange={(e) => setKeepMembers(e.target.checked)} />
