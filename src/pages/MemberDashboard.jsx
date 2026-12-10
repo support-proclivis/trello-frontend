@@ -3,15 +3,17 @@ import { api } from "../api";
 import { defaultTimeOnDateChange, parseServerDate } from "../dates";
 import Topbar from "../components/Topbar.jsx";
 import { CardModal } from "./BoardPage.jsx";
+import { useActionFeedback } from "../components/ActionFeedback.jsx";
 
 const EXCLUDED_LIST_NAMES = new Set(["deployed in prod", "tested ok"]);
+const DEFAULT_UNCHECKED_LIST_NAMES = new Set([...EXCLUDED_LIST_NAMES, "deployed in qa", "done"]);
 
 function normalizeListName(name) {
   return String(name || "").trim().toLowerCase();
 }
 
 function defaultSelectedListNames(names) {
-  return names.filter((name) => !EXCLUDED_LIST_NAMES.has(normalizeListName(name)));
+  return names.filter((name) => !DEFAULT_UNCHECKED_LIST_NAMES.has(normalizeListName(name)));
 }
 
 function displayDueDate(value) {
@@ -26,6 +28,7 @@ function displayDueDate(value) {
 }
 
 export default function MemberDashboard({ user, viewedMember = null, memberViewExtra = null }) {
+  const { runAction, isPending } = useActionFeedback();
   const [cards, setCards] = useState([]);
   const [query, setQuery] = useState("");
   const [dateFrom, setDateFrom] = useState("");
@@ -55,7 +58,7 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
   const [newCardDescription, setNewCardDescription] = useState("");
   const [newCardDueDate, setNewCardDueDate] = useState("");
   const [createCardError, setCreateCardError] = useState("");
-  const [creatingCard, setCreatingCard] = useState(false);
+  const creatingCard = isPending("member-create-card");
   const includeExcludedLists = (selectedListNames || []).some((name) => (
     EXCLUDED_LIST_NAMES.has(normalizeListName(name))
   ));
@@ -140,37 +143,38 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
     return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
   }, [showModuleFilter]);
 
-  async function loadSelectedBoard(boardId, cardId) {
+  async function loadSelectedBoard(boardId, cardId, refreshing = false) {
     const params = viewedMember?.id
       ? `?view_as_member_id=${encodeURIComponent(viewedMember.id)}`
       : "";
     const board = await api(`/api/boards/${boardId}${params}`);
     const card = board.lists.flatMap((list) => list.cards).find((item) => item.id === cardId);
     if (!card) throw new Error("This card is no longer available.");
-    setSelectedCard({ board, card });
+    setSelectedCard((current) => !refreshing || current?.card.id === cardId ? { board, card } : current);
   }
 
   async function openCard(card) {
+    if (openingCardId !== null) return;
     setOpeningCardId(card.id);
     setDetailError("");
     try {
-      await loadSelectedBoard(card.board_id, card.id);
-    } catch (e) {
-      setDetailError(e.message);
+      await runAction({ key: "member-open-card", pending: "Opening card…", onError: setDetailError }, () => (
+        loadSelectedBoard(card.board_id, card.id)
+      ));
     } finally {
       setOpeningCardId(null);
     }
   }
 
-  async function refreshSelectedCard() {
+  async function refreshSelectedCard(updated) {
     if (!selectedCard) return;
     const { board, card } = selectedCard;
-    try {
-      await loadSelectedBoard(board.id, card.id);
-      setRefreshKey((key) => key + 1);
-    } catch (e) {
-      setDetailError(e.message);
+    if (updated) {
+      setSelectedCard((current) => current?.card.id === updated.id ? { ...current, card: updated } : current);
+    } else {
+      await loadSelectedBoard(board.id, card.id, true);
     }
+    setRefreshKey((key) => key + 1);
   }
 
   async function archiveSelectedCard() {
@@ -216,11 +220,10 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
   async function createCard(event) {
     event.preventDefault();
     if (!newCardTitle.trim() || !createListId || !newCardDueDate || creatingCard) return;
-    setCreatingCard(true);
     setCreateCardError("");
-    let createdCard;
-    try {
-      createdCard = await api("/api/cards", {
+    const createdCard = await runAction({
+      key: "member-create-card", pending: "Adding card…", success: "Card added successfully.", onError: setCreateCardError,
+    }, () => api("/api/cards", {
         method: "POST",
         body: JSON.stringify({
           title: newCardTitle.trim(),
@@ -228,21 +231,18 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
           due_date: new Date(newCardDueDate).toISOString(),
           list_id: Number(createListId),
         }),
-      });
-      setShowCreateCard(false);
-      setRefreshKey((key) => key + 1);
-    } catch (e) {
-      setCreateCardError(e.message);
-      return;
-    } finally {
-      setCreatingCard(false);
-    }
+      }));
+    if (!createdCard) return;
+    setShowCreateCard(false);
+    setRefreshKey((key) => key + 1);
     setDetailError("");
-    try {
-      await loadSelectedBoard(createdCard.board_id, createdCard.id);
-    } catch (e) {
-      setDetailError(e.message);
-    }
+    await runAction({ key: "member-open-card", pending: "Opening new card…", onError: setDetailError }, async () => {
+      try {
+        await loadSelectedBoard(createdCard.board_id, createdCard.id);
+      } catch (error) {
+        throw new Error(`Card added, but its details could not open. ${error.message}`);
+      }
+    });
   }
 
   const resourceName = viewedMember
@@ -416,6 +416,7 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
                     <th scope="col">Card Title</th>
                     <th scope="col">Due Date</th>
                     <th scope="col">Action</th>
+                    <th scope="col">Assigned User Name</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -452,6 +453,7 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
                           {openingCardId === card.id ? "Opening..." : "View Card Details"}
                         </button>
                       </td>
+                      <td>{card.member_name || "Unassigned"}</td>
                     </tr>
                   ))}
                 </tbody>

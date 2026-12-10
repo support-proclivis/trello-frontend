@@ -1,6 +1,6 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
-import { api, getToken, setToken } from "./api";
+import { api, getToken } from "./api";
 import Login from "./pages/Login.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
 import BoardPage from "./pages/BoardPage.jsx";
@@ -11,6 +11,8 @@ import InviteAccept from "./pages/InviteAccept.jsx";
 function Protected({ children }) {
   const [user, setUser] = useState(null);
   const [ready, setReady] = useState(false);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
   const loc = useLocation();
 
   useEffect(() => {
@@ -18,14 +20,23 @@ function Protected({ children }) {
       setReady(true);
       return;
     }
+    let active = true;
+    setError("");
     api("/api/auth/me")
-      .then(setUser)
-      .catch(() => setToken(null))
-      .finally(() => setReady(true));
-  }, [loc.pathname]);
+      .then((result) => { if (active) setUser(result); })
+      .catch((failure) => { if (active) setError(failure.message); })
+      .finally(() => { if (active) setReady(true); });
+    return () => { active = false; };
+  }, [loc.pathname, retry]);
 
   if (!ready) return <div className="page">Loading...</div>;
   if (!getToken()) return <Navigate to="/login" replace />;
+  if (!user && error) return (
+    <div className="page">
+      <p role="alert">{error}</p>
+      <button className="btn" onClick={() => { setReady(false); setRetry((count) => count + 1); }}>Try again</button>
+    </div>
+  );
   return children({ user, setUser });
 }
 

@@ -6,9 +6,11 @@ import { sortAlphabetically } from "../sorting.js";
 import { parseServerDate } from "../dates";
 import Topbar from "../components/Topbar.jsx";
 import MemberDashboard from "./MemberDashboard.jsx";
+import { useActionFeedback } from "../components/ActionFeedback.jsx";
 import { CardModal } from "./BoardPage.jsx";
 
 export default function Dashboard({ user }) {
+  const { runAction, notify } = useActionFeedback();
   const nav = useNavigate();
   const [workspaces, setWorkspaces] = useState([]);
   const [users, setUsers] = useState([]);
@@ -127,11 +129,11 @@ export default function Dashboard({ user }) {
     };
   }, [dueTodayOpen]);
 
-  async function loadDueTodayCard(boardId, cardId) {
+  async function loadDueTodayCard(boardId, cardId, refreshing = false) {
     const board = await api(`/api/boards/${boardId}`);
     const card = board.lists.flatMap((list) => list.cards).find((item) => item.id === cardId);
     if (!card) throw new Error("This card is no longer available.");
-    setSelectedCard({ board, card });
+    setSelectedCard((current) => !refreshing || current?.card.id === cardId ? { board, card } : current);
   }
 
   async function createWorkspaceModule(event) {
@@ -196,21 +198,30 @@ export default function Dashboard({ user }) {
   }
 
   async function openDueTodayCard(card) {
+    if (openingCardId !== null) return;
     setOpeningCardId(card.id);
     setCardDetailError("");
     try {
-      await loadDueTodayCard(card.board_id, card.id);
-    } catch (e) {
-      setCardDetailError(e.message);
+      await runAction({ key: "due-today-open-card", pending: "Opening card…", onError: setCardDetailError }, () => (
+        loadDueTodayCard(card.board_id, card.id)
+      ));
     } finally {
       setOpeningCardId(null);
     }
   }
 
-  async function refreshDueTodayCard() {
+  async function refreshDueTodayCard(updated) {
     if (!selectedCard) return;
+    if (updated) {
+      setSelectedCard((current) => current?.card.id === updated.id ? { ...current, card: updated } : current);
+    } else {
+      await loadDueTodayCard(selectedCard.board.id, selectedCard.card.id, true);
+    }
+    void refreshDueTodayRows();
+  }
+
+  async function refreshDueTodayRows() {
     try {
-      await loadDueTodayCard(selectedCard.board.id, selectedCard.card.id);
       const today = istToday();
       const cards = await api(
         `/api/member-dashboard/cards?due_date_from=${today}&due_date_to=${today}&include_excluded_lists=true`,
@@ -220,6 +231,7 @@ export default function Dashboard({ user }) {
       ));
     } catch (e) {
       setCardDetailError(e.message);
+      notify("error", `Couldn't refresh today's cards. ${e.message}`, "due-today-refresh");
     }
   }
 
@@ -477,15 +489,7 @@ export default function Dashboard({ user }) {
             onTransferComplete={() => {
               setSelectedCard(null);
               setCardDetailError("");
-              void (async () => {
-                const today = istToday();
-                const cards = await api(
-                  `/api/member-dashboard/cards?due_date_from=${today}&due_date_to=${today}&include_excluded_lists=true`,
-                );
-                setDueTodayCards(cards.filter((item) =>
-                  item.status !== "done" && item.due_state === "today"
-                ));
-              })();
+              void refreshDueTodayRows();
             }}
             showStatus
           />

@@ -4,6 +4,7 @@ import { api, apiDownload } from "../api";
 import { defaultTimeOnDateChange, formatISTDateTime, parseServerDate, toLocalInputValue } from "../dates";
 import { sortAlphabetically } from "../sorting.js";
 import Topbar from "../components/Topbar.jsx";
+import { useActionFeedback } from "../components/ActionFeedback.jsx";
 
 const PRIOS = ["critical", "high", "medium", "low", "none"];
 const MEMBER_ROLE_GROUPS = [
@@ -105,10 +106,19 @@ function formatActivityValue(field, value, members) {
   return new DOMParser().parseFromString(String(value), "text/html").body.textContent || "";
 }
 
-function AttachmentLink({ attachment }) {
+function getPastedImages(clipboardData) {
+  return Array.from(clipboardData?.items || [])
+    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+    .map((item) => item.getAsFile())
+    .filter(Boolean);
+}
+
+function CardAttachment({ attachment, onPreview, onDelete, deletingId }) {
   const [objectUrl, setObjectUrl] = useState("");
   const [loadError, setLoadError] = useState(false);
-  const isImage = attachment.file_type?.startsWith("image/");
+  // The uploads endpoint determines the served image type from the stored extension.
+  const isImage = /\.(png|jpe?g|gif|webp)$/i.test(attachment.url);
+  const deleting = deletingId === attachment.id;
 
   useEffect(() => {
     let cancelled = false;
@@ -130,30 +140,56 @@ function AttachmentLink({ attachment }) {
     };
   }, [attachment.id, attachment.url]);
 
-  return (
-    <a
-      className="attachment-item"
-      href={objectUrl || undefined}
-      download={!isImage ? attachment.file_name : undefined}
-      target={isImage ? "_blank" : undefined}
-      rel={isImage ? "noreferrer" : undefined}
-      onClick={(event) => {
-        if (!objectUrl) event.preventDefault();
-      }}
-      aria-label={loadError ? `${attachment.file_name} unavailable` : attachment.file_name}
-    >
-      {isImage && objectUrl ? (
-        <img src={objectUrl} alt={attachment.file_name} />
+  const label = loadError ? `${attachment.file_name} unavailable` : attachment.file_name;
+  const content = (
+    <>
+      {isImage && objectUrl && !loadError ? (
+        <img src={objectUrl} alt="" onError={() => setLoadError(true)} />
       ) : (
         <span className="attachment-file-icon" aria-hidden="true">{loadError ? "!" : "↗"}</span>
       )}
       <span className="attachment-name">{loadError ? "Attachment unavailable" : attachment.file_name}</span>
-    </a>
+    </>
+  );
+
+  return (
+    <div className="attachment-item">
+      {isImage ? (
+        <button
+          type="button"
+          className="attachment-preview-trigger"
+          disabled={!objectUrl || loadError || deleting}
+          aria-label={loadError ? label : `Preview ${label}`}
+          aria-haspopup="dialog"
+          onClick={() => onPreview({ url: objectUrl, name: attachment.file_name })}
+        >
+          {content}
+        </button>
+      ) : (
+        <a className="attachment-download" href={!deleting && objectUrl ? objectUrl : undefined} download={attachment.file_name} aria-label={label}>
+          {content}
+        </a>
+      )}
+      {onDelete && (
+        <button
+          type="button"
+          className="btn ghost small attachment-delete"
+          aria-label={`Delete ${attachment.file_name}`}
+          disabled={deletingId !== null}
+          onClick={() => onDelete(attachment)}
+        >
+          {deleting ? "Deleting…" : "Delete"}
+        </button>
+      )}
+    </div>
   );
 }
 
 export default function BoardPage({ user }) {
   const { id } = useParams();
+  const { runAction, isPending } = useActionFeedback();
+  const boardRequest = useRef(0);
+  const reportRequest = useRef(0);
   const location = useLocation();
   const navigate = useNavigate();
   const boardSwitcherRef = useRef(null);
@@ -210,13 +246,21 @@ export default function BoardPage({ user }) {
     return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
   }, [showModuleFilter]);
 
+  function refreshReport() {
+    const request = ++reportRequest.current;
+    api(`/api/reports/board/${id}`).then((result) => {
+      if (request === reportRequest.current) setReport(result);
+    }).catch(() => {
+      if (request === reportRequest.current) setReport(null);
+    });
+  }
+
   async function load() {
-    const [b, boardReport] = await Promise.all([
-      api(`/api/boards/${id}`),
-      api(`/api/reports/board/${id}`),
-    ]);
+    const request = ++boardRequest.current;
+    refreshReport();
+    const b = await api(`/api/boards/${id}`);
+    if (request !== boardRequest.current) return;
     setBoard(b);
-    setReport(boardReport);
     const requestedCardId = location.state?.openCardId;
     if (requestedCardId != null) {
       const requestedCard = b.lists.flatMap((list) => list.cards).find((item) => item.id === Number(requestedCardId));
@@ -226,13 +270,14 @@ export default function BoardPage({ user }) {
         setError("The searched card is no longer available on this board.");
       }
       navigate(`${location.pathname}${location.search}${location.hash}`, { replace: true, state: null });
-    } else if (card) {
-      const fresh = b.lists.flatMap((l) => l.cards).find((c) => c.id === card.id);
-      if (fresh) setCard(fresh);
+    } else {
+      setCard((current) => current && (b.lists.flatMap((list) => list.cards).find((item) => item.id === current.id) || current));
     }
   }
   useEffect(() => {
     setCard(null);
+    setReport(null);
+    setError("");
     load().catch((e) => setError(e.message));
     api("/api/accessible-boards")
       .then((items) => {
@@ -306,34 +351,60 @@ export default function BoardPage({ user }) {
     }
   }
 
+  function applyCard(updated) {
+    setBoard((current) => {
+      if (!current || current.id !== updated.board_id) return current;
+      return {
+        ...current,
+        lists: current.lists.map((list) => {
+          const belongsHere = !updated.archived && list.id === updated.list_id;
+          const index = list.cards.findIndex((item) => item.id === updated.id);
+          if (!belongsHere && index < 0) return list;
+          if (!belongsHere) return { ...list, cards: list.cards.filter((item) => item.id !== updated.id) };
+          const cards = index < 0
+            ? [...list.cards, updated]
+            : list.cards.map((item) => item.id === updated.id ? updated : item);
+          return { ...list, cards: cards.sort((first, second) => first.position - second.position) };
+        }),
+      };
+    });
+    setCard((current) => current?.id === updated.id ? (updated.archived ? null : updated) : current);
+  }
+
   async function addCard(listId, title, dueDate) {
-    if (!title.trim() || !dueDate) return;
-    await api("/api/cards", {
+    const created = await runAction({ key: `create-card:${listId}`, pending: "Adding card…", success: "Card added successfully." }, () => api("/api/cards", {
       method: "POST",
       body: JSON.stringify({
         title,
         list_id: listId,
         due_date: new Date(dueDate).toISOString(),
       }),
-    });
-    load();
+    }));
+    if (!created) return false;
+    applyCard(created);
+    refreshReport();
+    return true;
   }
 
   async function moveCard(cardId, listId) {
-    await api(`/api/cards/${cardId}/move`, { method: "POST", body: JSON.stringify({ list_id: listId }) });
-    load();
+    const moved = await runAction({ key: `board-card:${cardId}`, pending: "Moving card…", success: "Card moved successfully." }, () => (
+      api(`/api/cards/${cardId}/move`, { method: "POST", body: JSON.stringify({ list_id: listId }) })
+    ));
+    if (moved) {
+      applyCard(moved);
+      refreshReport();
+    }
   }
 
   async function toggleCardCompletion(card) {
-    try {
-      await api(`/api/cards/${card.id}`, {
-        method: "PUT",
-        body: JSON.stringify({ status: card.status === "done" ? "open" : "done" }),
-      });
-      setError("");
-      await load();
-    } catch (e) {
-      setError(e.message);
+    const status = card.status === "done" ? "open" : "done";
+    const updated = await runAction({ key: `board-card:${card.id}`, pending: "Updating card status…", success: status === "done" ? "Card marked complete." : "Card reopened." }, () => api(`/api/cards/${card.id}`, {
+      method: "PUT",
+      body: JSON.stringify({ status }),
+    }));
+    if (updated) {
+      applyCard(updated);
+      refreshReport();
     }
   }
 
@@ -346,7 +417,16 @@ export default function BoardPage({ user }) {
     await reorderList(draggedListId, position);
   }
 
-  if (!board) return <div className="page">{error || "Loading board..."}</div>;
+  if (!board || board.id !== Number(id)) return (
+    <div className="page">
+      {error ? (
+        <>
+          <p role="alert">{error}</p>
+          <button className="btn" onClick={() => { setError(""); load().catch((failure) => setError(failure.message)); }}>Try again</button>
+        </>
+      ) : <div className="action-loading" role="status"><span className="action-spinner" aria-hidden="true" />Loading board…</div>}
+    </div>
+  );
 
   return (
     <div className="app-shell">
@@ -515,6 +595,8 @@ export default function BoardPage({ user }) {
               onListDragOver={() => setDragOverListId(list.id)}
               onListDrop={(draggedListId, afterTarget) => dropList(draggedListId, list.id, afterTarget)}
               onAdd={(t, due) => addCard(list.id, t, due)}
+              addingCard={isPending(`create-card:${list.id}`)}
+              cardBusy={(cardId) => isPending(`board-card:${cardId}`)}
               onOpen={setCard}
               onToggleCompletion={toggleCardCompletion}
               onDropCard={(cardId) => moveCard(cardId, list.id)}
@@ -567,12 +649,19 @@ export default function BoardPage({ user }) {
         error={cardActionError}
         onError={setCardActionError}
         onClose={() => { setCard(null); setCardActionError(""); }}
-        onChange={async () => { await load(); }}
+        onChange={async (updated) => {
+          if (!updated || (!board.can_manage_archived_cards && !updated.members.some((member) => member.id === user?.id))) {
+            await load();
+            return;
+          }
+          if (updated.due_date !== card.due_date || updated.status !== card.status) refreshReport();
+          applyCard(updated);
+        }}
         onArchive={async () => {
           await api(`/api/cards/${card.id}/archive`, { method: "POST" });
-          setCard(null);
+          applyCard({ ...card, archived: true });
           setCardActionError("");
-          await load();
+          refreshReport();
         }}
         onTransferComplete={async (result) => {
           setCard(null);
@@ -916,6 +1005,8 @@ function ListColumn({
   onListDragOver,
   onListDrop,
   onAdd,
+  addingCard,
+  cardBusy,
   onOpen,
   onToggleCompletion,
   onDropCard,
@@ -1080,9 +1171,10 @@ function ListColumn({
             <article
               key={c.id}
               className="card"
-              draggable
+              draggable={!cardBusy(c.id)}
+              aria-busy={cardBusy(c.id) || undefined}
               onDragStart={(e) => e.dataTransfer.setData("cardId", String(c.id))}
-              onClick={() => onOpen(c)}
+              onClick={() => { if (!cardBusy(c.id)) onOpen(c); }}
             >
               <div className="labels">
                 {c.labels.map((l) => <span key={l.id} className="label" style={{ background: l.color }} />)}
@@ -1094,6 +1186,7 @@ function ListColumn({
                   className={`card-completion${c.status === "done" ? " is-completed" : ""}`}
                   aria-label={c.status === "done" ? `Mark ${c.title} as not completed` : `Mark ${c.title} as completed`}
                   aria-pressed={c.status === "done"}
+                  disabled={cardBusy(c.id)}
                   title={c.status === "done" ? "Mark as not completed" : "Mark as completed"}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -1124,12 +1217,13 @@ function ListColumn({
         })}
       </div>
       <form
-        onSubmit={(e) => {
+        onSubmit={async (e) => {
           e.preventDefault();
-          if (!title.trim() || !dueDate) return;
-          onAdd(title, dueDate);
-          setTitle("");
-          setDueDate("");
+          if (!title.trim() || !dueDate || addingCard) return;
+          if (await onAdd(title, dueDate)) {
+            setTitle("");
+            setDueDate("");
+          }
         }}
         style={{ display: "grid", gap: 6, marginTop: 8 }}
       >
@@ -1138,6 +1232,7 @@ function ListColumn({
           style={{ width: "100%" }}
           placeholder="Add a card"
           value={title}
+          disabled={addingCard}
           onChange={(e) => setTitle(e.target.value)}
           required
         />
@@ -1146,41 +1241,65 @@ function ListColumn({
           type="datetime-local"
           aria-label="Due date"
           value={dueDate}
+          disabled={addingCard}
           onChange={(e) => setDueDate(defaultTimeOnDateChange(dueDate, e.target.value))}
           required
         />
-        <button className="btn small" disabled={!title.trim() || !dueDate}>Add</button>
+        <button className="btn small" disabled={addingCard || !title.trim() || !dueDate}>{addingCard ? "Adding…" : "Add"}</button>
       </form>
     </section>
   );
 }
 
 export function CardModal({ card, board, user, error, onError, onClose, onChange, onArchive, onTransferComplete, showStatus = false }) {
+  const { runAction, isPending, notify } = useActionFeedback();
+  const requests = useRef(Promise.resolve());
+  const actionKey = (name) => `card:${card.id}:${name}`;
+  const busy = (name) => isPending(actionKey(name));
   const [title, setTitle] = useState(card.title);
   const [description, setDescription] = useState(card.description.replace(/<[^>]+>/g, ""));
   const [comment, setComment] = useState("");
+  const [commentFiles, setCommentFiles] = useState([]);
+  const [commentError, setCommentError] = useState("");
   const [mentionContext, setMentionContext] = useState(null);
   const [mentionIndex, setMentionIndex] = useState(0);
-  const [commentSubmitting, setCommentSubmitting] = useState(false);
+  const commentSubmitting = busy("comment");
   const [checkName, setCheckName] = useState("");
   const [itemName, setItemName] = useState("");
   const [due, setDue] = useState(toLocalInputValue(card.due_date));
   const [priority, setPriority] = useState(card.priority);
   const [draggingFiles, setDraggingFiles] = useState(false);
-  const [uploadingFiles, setUploadingFiles] = useState(false);
-  const [updatingModules, setUpdatingModules] = useState(false);
+  const uploadingFiles = busy("upload");
+  const [deletingAttachmentId, setDeletingAttachmentId] = useState(null);
+  const [attachmentDeleteError, setAttachmentDeleteError] = useState(null);
+  const [imagePreview, setImagePreview] = useState(null);
+  const updatingModules = busy("modules");
   const [showTransfer, setShowTransfer] = useState(false);
   const [showMemberOptions, setShowMemberOptions] = useState(false);
   const [showModuleOptions, setShowModuleOptions] = useState(false);
   const [transferError, setTransferError] = useState("");
-  const [transferring, setTransferring] = useState(false);
-  const [updatingCompletion, setUpdatingCompletion] = useState(false);
+  const transferring = busy("transfer");
+  const updatingCompletion = busy("status");
   const commentTextareaRef = useRef(null);
+  const commentFileInputRef = useRef(null);
   const descriptionTextareaRef = useRef(null);
   const memberSelectRef = useRef(null);
   const moduleSelectRef = useRef(null);
+  const imagePreviewRef = useRef(null);
   const selectedModules = card.modules || [];
   const watching = card.watchers?.includes(user?.id);
+  const commentHasContent = Boolean(comment.trim() || commentFiles.length);
+  const newestComments = useMemo(() => [...card.comments].sort((first, second) => {
+    const firstTime = parseServerDate(first.created_at)?.getTime() || 0;
+    const secondTime = parseServerDate(second.created_at)?.getTime() || 0;
+    return secondTime - firstTime || second.id - first.id;
+  }), [card.comments]);
+
+  useLayoutEffect(() => {
+    if (imagePreview && !imagePreviewRef.current.open) {
+      imagePreviewRef.current.showModal();
+    }
+  }, [imagePreview]);
 
   useEffect(() => {
     if (!showMemberOptions) return undefined;
@@ -1207,40 +1326,57 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
     textarea.style.height = `${textarea.scrollHeight}px`;
   }, [description]);
 
-  useEffect(() => {
-    setTitle(card.title);
-    setDescription(card.description.replace(/<[^>]+>/g, ""));
-    setPriority(card.priority);
-    setDue(toLocalInputValue(card.due_date));
-  }, [card.id, card.updated_at]);
+  useEffect(() => setTitle(card.title), [card.id, card.title]);
+  useEffect(() => setDescription(card.description.replace(/<[^>]+>/g, "")), [card.id, card.description]);
+  useEffect(() => setPriority(card.priority), [card.id, card.priority]);
+  useEffect(() => setDue(toLocalInputValue(card.due_date)), [card.id, card.due_date]);
 
-  async function save(updates) {
-    if (!Object.keys(updates).length) return;
+  function runCardAction(name, pending, success, work, onFailure) {
+    return runAction({ key: actionKey(name), pending, success, onError: onFailure }, () => {
+      const next = requests.current.then(work);
+      requests.current = next.catch(() => {});
+      return next;
+    });
+  }
+
+  async function refreshCard(result) {
     try {
-      await api(`/api/cards/${card.id}`, {
-        method: "PUT",
-        body: JSON.stringify(updates),
-      });
-      onError("");
-      await onChange();
+      await onChange(result?.id === card.id ? result : undefined);
     } catch (e) {
-      onError(e.message);
+      notify("error", `The change was saved, but the card could not refresh. ${e.message}`, actionKey("refresh"));
     }
   }
 
+  function mutateCard(name, pending, success, request, onFailure = onError) {
+    if (onFailure === onError) onError("");
+    return runCardAction(name, pending, success, async () => {
+      const result = await request();
+      await refreshCard(result);
+      return result;
+    }, onFailure);
+  }
+
+  async function save(updates) {
+    const field = Object.keys(updates)[0];
+    onError("");
+    const updated = await mutateCard(field, "Saving card…", "Card updated successfully.", () => api(`/api/cards/${card.id}`, {
+      method: "PUT",
+      body: JSON.stringify(updates),
+    }));
+    if (!updated && field === "priority") setPriority(card.priority);
+  }
+
   async function archiveCard() {
+    if (busy("archive")) return;
     if (!window.confirm(`Archive "${card.title}"? A board admin can restore it later.`)) return;
-    try {
-      await onArchive();
-    } catch (e) {
-      onError(e.message);
-    }
+    await runCardAction("archive", "Archiving card…", "Card archived successfully.", onArchive, onError);
   }
 
   async function toggleLabel(lid) {
     const has = card.labels.some((l) => l.id === lid);
-    await api(`/api/cards/${card.id}/labels/${lid}`, { method: has ? "DELETE" : "POST" });
-    onChange();
+    await mutateCard(`label:${lid}`, "Updating label…", has ? "Label removed." : "Label added.", () => (
+      api(`/api/cards/${card.id}/labels/${lid}`, { method: has ? "DELETE" : "POST" })
+    ));
   }
 
   async function toggleModule(moduleId) {
@@ -1249,46 +1385,54 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
     const moduleIds = assigned.some((module) => module.id === moduleId)
       ? assigned.filter((module) => module.id !== moduleId).map((module) => module.id)
       : [...assigned.map((module) => module.id), moduleId];
-    setUpdatingModules(true);
-    try {
-      await api(`/api/cards/${card.id}/modules`, {
-        method: "PUT",
-        body: JSON.stringify({ module_ids: moduleIds }),
-      });
-      onError("");
-      await onChange();
-    } catch (e) {
-      onError(e.message);
-    } finally {
-      setUpdatingModules(false);
-    }
+    await mutateCard("modules", "Updating modules…", "Card modules updated.", () => api(`/api/cards/${card.id}/modules`, {
+      method: "PUT",
+      body: JSON.stringify({ module_ids: moduleIds }),
+    }));
   }
 
   async function toggleMember(uid) {
     const has = card.members.some((m) => m.id === uid);
-    await api(`/api/cards/${card.id}/members/${uid}`, { method: has ? "DELETE" : "POST" });
-    onChange();
+    await mutateCard(`member:${uid}`, "Updating assignees…", has ? "Assignee removed." : "Assignee added.", () => (
+      api(`/api/cards/${card.id}/members/${uid}`, { method: has ? "DELETE" : "POST" })
+    ));
   }
 
   async function sendComment(e) {
     e.preventDefault();
-    if (!comment.trim() || commentSubmitting) return;
-    setCommentSubmitting(true);
-    onError("");
-    try {
-      const result = await api(`/api/cards/${card.id}/comments`, {
-        method: "POST",
-        body: JSON.stringify({ body: comment }),
-      });
+    if (!commentHasContent || commentSubmitting) return;
+    setCommentError("");
+    const result = await mutateCard("comment", "Posting comment…", "Comment posted.", () => {
+      let path = `/api/cards/${card.id}/comments`;
+      let body = JSON.stringify({ body: comment });
+      if (commentFiles.length) {
+        path += "/with-attachments";
+        body = new FormData();
+        body.append("body", comment.trim() ? comment : "");
+        for (const file of commentFiles) body.append("files", file, file.name);
+      }
+      return api(path, { method: "POST", body });
+    }, setCommentError);
+    if (result) {
       setComment("");
+      setCommentFiles([]);
       setMentionContext(null);
-      onError(result.email_warnings?.join(" ") || "");
-      await onChange();
-    } catch (e) {
-      onError(e.message);
-    } finally {
-      setCommentSubmitting(false);
+      setCommentError(result.email_warnings?.join(" ") || "");
     }
+  }
+
+  function addCommentFiles(files) {
+    if (!files.length || commentSubmitting) return;
+    setCommentFiles((current) => [...current, ...files]);
+    setCommentError("");
+  }
+
+  function handleCommentPaste(e) {
+    const images = getPastedImages(e.clipboardData);
+    if (!images.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    addCommentFiles(images);
   }
 
   function updateMentionContext(value, caretPosition) {
@@ -1330,59 +1474,69 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
   async function addChecklist(e) {
     e.preventDefault();
     if (!checkName.trim()) return;
-    await api(`/api/cards/${card.id}/checklists`, { method: "POST", body: JSON.stringify({ name: checkName }) });
-    setCheckName("");
-    onChange();
+    if (await mutateCard("checklist", "Adding checklist…", "Checklist added.", () => (
+      api(`/api/cards/${card.id}/checklists`, { method: "POST", body: JSON.stringify({ name: checkName }) })
+    ))) setCheckName("");
   }
 
   async function addItem(checklistId) {
     if (!itemName.trim()) return;
-    await api(`/api/checklists/${checklistId}/items`, { method: "POST", body: JSON.stringify({ name: itemName }) });
-    setItemName("");
-    onChange();
+    if (await mutateCard("add-item", "Adding checklist item…", "Checklist item added.", () => (
+      api(`/api/checklists/${checklistId}/items`, { method: "POST", body: JSON.stringify({ name: itemName }) })
+    ))) setItemName("");
   }
 
   async function toggleItem(item) {
-    await api(`/api/checklist-items/${item.id}`, { method: "PUT", body: JSON.stringify({ completed: !item.completed }) });
-    onChange();
+    await mutateCard(`item:${item.id}`, "Updating checklist item…", "Checklist item updated.", () => (
+      api(`/api/checklist-items/${item.id}`, { method: "PUT", body: JSON.stringify({ completed: !item.completed }) })
+    ));
   }
 
   async function uploadFiles(files) {
     const selectedFiles = Array.from(files || []);
-    if (!selectedFiles.length) return;
-    setUploadingFiles(true);
+    if (!selectedFiles.length || uploadingFiles) return;
     onError("");
-    const failures = [];
-    let uploaded = 0;
-    for (const file of selectedFiles) {
-      const fd = new FormData();
-      fd.append("file", file, file.name);
-      try {
-        await api(`/api/cards/${card.id}/attachments`, { method: "POST", body: fd });
-        uploaded += 1;
-      } catch (e) {
-        failures.push(`${file.name || "File"}: ${e.message}`);
+    await runCardAction("upload", "Uploading attachments…", "Attachments added.", async () => {
+      const failures = [];
+      let updated;
+      let uploaded = 0;
+      for (const file of selectedFiles) {
+        const fd = new FormData();
+        fd.append("file", file, file.name);
+        try {
+          updated = await api(`/api/cards/${card.id}/attachments`, { method: "POST", body: fd });
+          uploaded += 1;
+        } catch (e) {
+          failures.push(`${file.name || "File"}: ${e.message}`);
+        }
       }
-    }
+      if (updated) await refreshCard(updated);
+      if (failures.length) throw new Error(`${uploaded ? `${uploaded} of ${selectedFiles.length} files uploaded. ` : ""}${failures.join(" ")}`);
+    }, onError);
+  }
+
+  async function deleteAttachment(attachment, commentId = null) {
+    if (deletingAttachmentId !== null) return;
+    const location = commentId === null ? "this card" : "this comment";
+    if (!window.confirm(`Delete "${attachment.file_name}" from ${location}?`)) return;
+    setDeletingAttachmentId(attachment.id);
+    setAttachmentDeleteError(null);
     try {
-      if (uploaded) await onChange();
-    } catch (e) {
-      failures.push(`Could not refresh card: ${e.message}`);
+      await mutateCard("delete-attachment", "Deleting attachment…", "Attachment deleted.", async () => {
+        try {
+          return await api(`/api/attachments/${attachment.id}`, { method: "DELETE" });
+        } catch (error) {
+          await onChange().catch(() => {});
+          throw error;
+        }
+      }, (message) => setAttachmentDeleteError({ commentId, message }));
     } finally {
-      setUploadingFiles(false);
-    }
-    if (failures.length) {
-      onError(failures.join(" "));
-    } else {
-      onError("");
+      setDeletingAttachmentId(null);
     }
   }
 
   function handlePaste(e) {
-    const pastedImages = Array.from(e.clipboardData?.items || [])
-      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
-      .map((item) => item.getAsFile())
-      .filter(Boolean);
+    const pastedImages = getPastedImages(e.clipboardData);
     if (!pastedImages.length) return;
     e.preventDefault();
     void uploadFiles(pastedImages);
@@ -1395,45 +1549,39 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
   }
 
   async function watch() {
-    await api(`/api/cards/${card.id}/watch`, { method: watching ? "DELETE" : "POST" });
-    onChange();
+    await mutateCard("watch", "Updating card notifications…", watching ? "Card unwatched." : "Card watched.", () => (
+      api(`/api/cards/${card.id}/watch`, { method: watching ? "DELETE" : "POST" })
+    ));
   }
 
   async function moveTo(listId) {
-    await api(`/api/cards/${card.id}/move`, { method: "POST", body: JSON.stringify({ list_id: Number(listId) }) });
-    onChange();
+    await mutateCard("move", "Moving card…", "Card moved successfully.", () => (
+      api(`/api/cards/${card.id}/move`, { method: "POST", body: JSON.stringify({ list_id: Number(listId) }) })
+    ));
   }
 
   async function toggleCompletion() {
-    setUpdatingCompletion(true);
     onError("");
-    try {
-      await api(`/api/cards/${card.id}`, {
-        method: "PUT",
-        body: JSON.stringify({ status: card.status === "done" ? "open" : "done" }),
-      });
-      await onChange();
-    } catch (e) {
-      onError(e.message);
-    } finally {
-      setUpdatingCompletion(false);
-    }
+    const status = card.status === "done" ? "open" : "done";
+    await mutateCard("status", "Updating card status…", status === "done" ? "Card marked complete." : "Card reopened.", () => (
+      api(`/api/cards/${card.id}`, { method: "PUT", body: JSON.stringify({ status }) })
+    ));
   }
 
   async function transfer(payload) {
-    setTransferring(true);
     setTransferError("");
-    try {
+    const copying = payload.mode === "copy";
+    await runCardAction("transfer", copying ? "Copying card…" : "Moving card…", copying ? "Card copied successfully." : "Card moved successfully.", async () => {
       const result = await api(`/api/cards/${card.id}/transfer`, {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      await onTransferComplete(result);
-    } catch (e) {
-      setTransferError(e.message);
-    } finally {
-      setTransferring(false);
-    }
+      try {
+        await onTransferComplete(result);
+      } catch (error) {
+        notify("error", `The card was transferred, but the board could not refresh. ${error.message}`, actionKey("refresh"));
+      }
+    }, setTransferError);
   }
 
   const dueInfo = dueLabel(card.due_date);
@@ -1477,6 +1625,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
                 value={title}
                 rows={2}
                 aria-label="Card title"
+                disabled={busy("title")}
                 onChange={(e) => setTitle(e.target.value.replace(/[\r\n]+/g, " "))}
                 onBlur={() => {
                   if (title !== card.title) void save({ title });
@@ -1504,6 +1653,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
                 ref={descriptionTextareaRef}
                 className="card-description-input"
                 value={description}
+                disabled={busy("description")}
                 onChange={(e) => setDescription(e.target.value)}
                 onBlur={() => {
                   if (description !== card.description.replace(/<[^>]+>/g, "")) {
@@ -1514,11 +1664,20 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
             </div>
             <section className="attachment-section">
               <h3>Attachments</h3>
+              {attachmentDeleteError?.commentId === null && (
+                <div className="error" role="alert">{attachmentDeleteError.message}</div>
+              )}
               {card.attachments.length > 0 && (
                 <div className="attachment-grid">
-                  {card.attachments.map((attachment) => {
-                    return <AttachmentLink key={attachment.id} attachment={attachment} />;
-                  })}
+                  {card.attachments.map((attachment) => (
+                    <CardAttachment
+                      key={attachment.id}
+                      attachment={attachment}
+                      onPreview={setImagePreview}
+                      onDelete={board.writable ? deleteAttachment : undefined}
+                      deletingId={deletingAttachmentId}
+                    />
+                  ))}
                 </div>
               )}
               <label className={`attachment-dropzone${draggingFiles ? " is-dragging" : ""}`}>
@@ -1542,19 +1701,19 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
                 <strong>{cl.name}</strong>
                 {cl.items.map((it) => (
                   <label key={it.id} className={`check-item ${it.completed ? "done" : ""}`}>
-                    <input type="checkbox" checked={it.completed} onChange={() => toggleItem(it)} />
+                    <input type="checkbox" checked={it.completed} disabled={busy(`item:${it.id}`)} onChange={() => toggleItem(it)} />
                     {it.name}
                   </label>
                 ))}
                 <form onSubmit={(e) => { e.preventDefault(); addItem(cl.id); }} style={{ display: "flex", gap: 6, marginTop: 8 }}>
-                  <input className="search" value={itemName} onChange={(e) => setItemName(e.target.value)} placeholder="Add item" />
-                  <button className="btn small">Add</button>
+                  <input className="search" value={itemName} onChange={(e) => setItemName(e.target.value)} placeholder="Add item" disabled={busy("add-item")} />
+                  <button className="btn small" disabled={busy("add-item")}>Add</button>
                 </form>
               </div>
             ))}
             <form onSubmit={addChecklist} style={{ display: "flex", gap: 6, marginBottom: 14 }}>
-              <input className="search" value={checkName} onChange={(e) => setCheckName(e.target.value)} placeholder="Checklist name" />
-              <button className="btn small">Add checklist</button>
+              <input className="search" value={checkName} onChange={(e) => setCheckName(e.target.value)} placeholder="Checklist name" disabled={busy("checklist")} />
+              <button className="btn small" disabled={busy("checklist")}>Add checklist</button>
             </form>
             <div className="activity-panel">
               <h3>Activity</h3>
@@ -1571,6 +1730,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
             <select
               className="search"
               value={priority}
+              disabled={busy("priority")}
               onChange={(e) => {
                 const nextPriority = e.target.value;
                 setPriority(nextPriority);
@@ -1584,7 +1744,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
               className="search"
               type="datetime-local"
               value={due}
-              disabled={!board.can_manage_archived_cards}
+              disabled={!board.can_manage_archived_cards || busy("due_date")}
               title={board.can_manage_archived_cards ? "Change due date" : "Only admins can change the due date"}
               onChange={(e) => setDue(defaultTimeOnDateChange(due, e.target.value))}
               onBlur={() => {
@@ -1594,7 +1754,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
               }}
             />
             <label className="muted">Move to</label>
-            <select className="search" value={card.list_id} onChange={(e) => moveTo(e.target.value)}>
+            <select className="search" aria-label="Move to" value={card.list_id} disabled={busy("move")} onChange={(e) => moveTo(e.target.value)}>
               {sortAlphabetically(board.lists.filter((l) => !l.archived), (list) => list.name)
                 .map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
             </select>
@@ -1637,6 +1797,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
                               <input
                                 type="checkbox"
                                 checked={selected}
+                                disabled={busy(`member:${member.id}`)}
                                 onChange={() => toggleMember(member.id)}
                               />
                               <span>{member.first_name || member.username}</span>
@@ -1652,7 +1813,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
             </div>
             <label className="muted">Labels</label>
             {sortAlphabetically(board.labels, (label) => label.name).map((l) => (
-              <button key={l.id} className="btn ghost small" style={{ borderColor: l.color }} onClick={() => toggleLabel(l.id)}>
+              <button key={l.id} className="btn ghost small" style={{ borderColor: l.color }} disabled={busy(`label:${l.id}`)} onClick={() => toggleLabel(l.id)}>
                 {card.labels.some((x) => x.id === l.id) ? "Remove" : "Add"} {l.name}
               </button>
             ))}
@@ -1690,18 +1851,11 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
                 </div>
               )}
             </div>
-            <button className="btn ghost small" onClick={watch}>{watching ? "Unwatch" : "Watch"}</button>
-            <button className="btn danger small" onClick={archiveCard}>Archive card</button>
-            <div className="comment-panel">
+            <button className="btn ghost small" disabled={busy("watch")} onClick={watch}>{watching ? "Unwatch" : "Watch"}</button>
+            <button className="btn danger small" disabled={busy("archive")} onClick={archiveCard}>{busy("archive") ? "Archiving…" : "Archive card"}</button>
+            <section className="comment-panel" aria-label="Comments">
               <h3>Comments</h3>
-              {card.comments.map((cm) => (
-                <div key={cm.id} className="comment">
-                  <strong>{cm.author.first_name || cm.author.username}</strong>
-                  <span className="muted"> · {formatISTDateTime(cm.created_at)}</span>
-                  <div>{cm.is_system ? formatSystemCommentBody(cm.body) : cm.body}</div>
-                </div>
-              ))}
-              <form onSubmit={sendComment} className="field">
+              {board.writable && <form onSubmit={sendComment} onPaste={handleCommentPaste} className="field comment-composer">
                 <div className="mention-input-wrap">
                   <textarea
                     ref={commentTextareaRef}
@@ -1736,6 +1890,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
                     aria-label="Write a comment"
                     aria-autocomplete="list"
                     aria-expanded={Boolean(mentionContext)}
+                    disabled={commentSubmitting}
                   />
                   {mentionContext && (
                     <div className="mention-suggestions" role="listbox" aria-label="Member suggestions">
@@ -1758,14 +1913,111 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
                     </div>
                   )}
                 </div>
-                <button className="btn small" disabled={commentSubmitting}>
-                  {commentSubmitting ? "Sending..." : "Comment"}
-                </button>
-              </form>
-            </div>
+                {commentFiles.length > 0 && (
+                  <ul className="comment-file-list" aria-label="Files to attach">
+                    {commentFiles.map((file, index) => (
+                      <li key={`${file.name}-${index}`}>
+                        <span>{file.name}</span>
+                        <button
+                          type="button"
+                          className="btn ghost small"
+                          aria-label={`Remove ${file.name}`}
+                          disabled={commentSubmitting}
+                          onClick={() => {
+                            setCommentFiles((current) => current.filter((_, fileIndex) => fileIndex !== index));
+                            setCommentError("");
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {commentError && <div className="error" role="alert">{commentError}</div>}
+                <div className="comment-form-actions">
+                  <input
+                    ref={commentFileInputRef}
+                    type="file"
+                    multiple
+                    hidden
+                    onChange={(event) => {
+                      addCommentFiles(Array.from(event.target.files));
+                      event.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn ghost small"
+                    onClick={() => commentFileInputRef.current.click()}
+                    disabled={commentSubmitting}
+                  >
+                    Attach files
+                  </button>
+                  <button className="btn small" disabled={commentSubmitting || !commentHasContent}>
+                    {commentSubmitting ? "Sending..." : "Comment"}
+                  </button>
+                </div>
+              </form>}
+              {newestComments.length ? (
+                <ol className="comment-list" role="list">
+                  {newestComments.map((cm) => (
+                    <li key={cm.id} className="comment">
+                      <div className="comment-meta">
+                        <strong>{cm.author.first_name || cm.author.username}</strong>
+                        {cm.created_at && <span className="comment-time">{formatISTDateTime(cm.created_at)}</span>}
+                      </div>
+                      {cm.body && <div className="comment-body">{cm.is_system ? formatSystemCommentBody(cm.body) : cm.body}</div>}
+                      {attachmentDeleteError?.commentId === cm.id && (
+                        <div className="error" role="alert">{attachmentDeleteError.message}</div>
+                      )}
+                      {cm.attachments?.length > 0 && (
+                        <div className="attachment-grid">
+                          {cm.attachments.map((attachment) => (
+                            <CardAttachment
+                              key={attachment.id}
+                              attachment={attachment}
+                              onPreview={setImagePreview}
+                              onDelete={board.writable ? (item) => deleteAttachment(item, cm.id) : undefined}
+                              deletingId={deletingAttachmentId}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              ) : <p className="comment-empty muted">No comments yet.</p>}
+            </section>
           </aside>
         </div>
       </div>
+      <dialog
+        className="attachment-preview-dialog"
+        ref={imagePreviewRef}
+        aria-label={imagePreview?.name}
+        onClose={() => setImagePreview(null)}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}
+      >
+        {imagePreview && (
+          <div className="attachment-preview-content">
+            <div className="attachment-preview-header">
+              <span>{imagePreview.name}</span>
+              <button
+                type="button"
+                className="btn ghost small"
+                onClick={() => imagePreviewRef.current.close()}
+              >
+                Close preview
+              </button>
+            </div>
+            <img src={imagePreview.url} alt={imagePreview.name} />
+          </div>
+        )}
+      </dialog>
       {showTransfer && (
         <CardTransferModal
           card={card}
@@ -1912,6 +2164,7 @@ function BoardMembersModal({ board, onClose, onChanged }) {
 }
 
 function ArchivedCardsModal({ boardId, onClose, onRestored }) {
+  const { runAction, notify } = useActionFeedback();
   const [cards, setCards] = useState(null);
   const [error, setError] = useState("");
   const [restoringId, setRestoringId] = useState(null);
@@ -1933,11 +2186,17 @@ function ArchivedCardsModal({ boardId, onClose, onRestored }) {
     setRestoringId(card.id);
     setError("");
     try {
-      await api(`/api/cards/${card.id}/restore`, { method: "POST" });
-      await onRestored();
-      await loadArchivedCards();
-    } catch (restoreError) {
-      setError(restoreError.message);
+      const restored = await runAction({
+        key: `restore-card:${card.id}`, pending: "Restoring card…", success: "Card restored.", onError: setError,
+      }, () => api(`/api/cards/${card.id}/restore`, { method: "POST" }));
+      if (restored) {
+        setCards((current) => current.filter((item) => item.id !== card.id));
+        try {
+          await onRestored();
+        } catch (error) {
+          notify("error", `The card was restored, but the board could not refresh. ${error.message}`);
+        }
+      }
     } finally {
       setRestoringId(null);
     }
@@ -1955,7 +2214,9 @@ function ArchivedCardsModal({ boardId, onClose, onRestored }) {
         </div>
         {error && <div className="error" role="alert">{error}</div>}
         {cards === null ? (
-          !error && <div className="muted">Loading archived cards...</div>
+          error
+            ? <button className="btn ghost small" onClick={loadArchivedCards}>Try again</button>
+            : <div className="action-loading muted" role="status"><span className="action-spinner" aria-hidden="true" />Loading archived cards…</div>
         ) : cards.length ? (
           <div className="archived-card-list">
             {cards.map((card) => (
@@ -1985,6 +2246,7 @@ function ArchivedCardsModal({ boardId, onClose, onRestored }) {
 function CardTransferModal({ card, currentBoardId, error, busy, onClose, onSubmit }) {
   const [mode, setMode] = useState("copy");
   const [boards, setBoards] = useState([]);
+  const [boardsLoading, setBoardsLoading] = useState(true);
   const [boardsError, setBoardsError] = useState("");
   const [targetBoardId, setTargetBoardId] = useState("");
   const [targetListId, setTargetListId] = useState("");
@@ -1994,17 +2256,24 @@ function CardTransferModal({ card, currentBoardId, error, busy, onClose, onSubmi
   const [keepMembers, setKeepMembers] = useState(true);
   const [keepModules, setKeepModules] = useState(true);
 
+  async function loadBoards() {
+    setBoardsLoading(true);
+    setBoardsError("");
+    try {
+      const items = await api("/api/accessible-boards");
+      const writableBoards = items.filter((item) => item.writable && String(item.id) !== String(currentBoardId));
+      setBoards(writableBoards);
+      setTargetBoardId(String(writableBoards[0]?.id || ""));
+      setTargetListId(String(writableBoards[0]?.lists[0]?.id || ""));
+    } catch (error) {
+      setBoardsError(error.message);
+    } finally {
+      setBoardsLoading(false);
+    }
+  }
+
   useEffect(() => {
-    api("/api/accessible-boards")
-      .then((items) => {
-        const writableBoards = items.filter((item) => item.writable && String(item.id) !== String(currentBoardId));
-        setBoards(writableBoards);
-        if (writableBoards.length) {
-          setTargetBoardId(String(writableBoards[0].id));
-          setTargetListId(String(writableBoards[0].lists[0]?.id || ""));
-        }
-      })
-      .catch((e) => setBoardsError(e.message));
+    void loadBoards();
   }, [currentBoardId]);
 
   const targetBoard = boards.find((item) => String(item.id) === targetBoardId);
@@ -2040,8 +2309,12 @@ function CardTransferModal({ card, currentBoardId, error, busy, onClose, onSubmi
           </div>
           <button type="button" className="btn ghost small" onClick={onClose} disabled={busy}>Close</button>
         </div>
-        {(boardsError || error) && <div className="error">{boardsError || error}</div>}
-        {boards.length === 0 ? (
+        {(boardsError || error) && <div className="error" role="alert">{boardsError || error}</div>}
+        {boardsLoading ? (
+          <div className="action-loading muted" role="status"><span className="action-spinner" aria-hidden="true" />Loading destination boards…</div>
+        ) : boardsError ? (
+          <button type="button" className="btn ghost small" onClick={loadBoards}>Try again</button>
+        ) : boards.length === 0 ? (
           <p className="muted transfer-empty">No other writable boards are available to you.</p>
         ) : (
           <>
