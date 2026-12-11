@@ -1288,6 +1288,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
   const imagePreviewRef = useRef(null);
   const selectedModules = card.modules || [];
   const watching = card.watchers?.includes(user?.id);
+  const canAttachToComment = board.writable === true;
   const commentHasContent = Boolean(comment.trim() || commentFiles.length);
   const newestComments = useMemo(() => [...card.comments].sort((first, second) => {
     const firstTime = parseServerDate(first.created_at)?.getTime() || 0;
@@ -1432,6 +1433,10 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
     if (!images.length) return;
     e.preventDefault();
     e.stopPropagation();
+    if (!canAttachToComment) {
+      setCommentError("Comment attachments are unavailable on this server.");
+      return;
+    }
     addCommentFiles(images);
   }
 
@@ -1855,7 +1860,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
             <button className="btn danger small" disabled={busy("archive")} onClick={archiveCard}>{busy("archive") ? "Archiving…" : "Archive card"}</button>
             <section className="comment-panel" aria-label="Comments">
               <h3>Comments</h3>
-              {board.writable && <form onSubmit={sendComment} onPaste={handleCommentPaste} className="field comment-composer">
+              {board.writable !== false ? <form onSubmit={sendComment} onPaste={handleCommentPaste} className="field comment-composer">
                 <div className="mention-input-wrap">
                   <textarea
                     ref={commentTextareaRef}
@@ -1936,29 +1941,33 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
                 )}
                 {commentError && <div className="error" role="alert">{commentError}</div>}
                 <div className="comment-form-actions">
-                  <input
-                    ref={commentFileInputRef}
-                    type="file"
-                    multiple
-                    hidden
-                    onChange={(event) => {
-                      addCommentFiles(Array.from(event.target.files));
-                      event.target.value = "";
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn ghost small"
-                    onClick={() => commentFileInputRef.current.click()}
-                    disabled={commentSubmitting}
-                  >
-                    Attach files
-                  </button>
+                  {canAttachToComment && (
+                    <>
+                      <input
+                        ref={commentFileInputRef}
+                        type="file"
+                        multiple
+                        hidden
+                        onChange={(event) => {
+                          addCommentFiles(Array.from(event.target.files));
+                          event.target.value = "";
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn ghost small"
+                        onClick={() => commentFileInputRef.current.click()}
+                        disabled={commentSubmitting}
+                      >
+                        Attach files
+                      </button>
+                    </>
+                  )}
                   <button className="btn small" disabled={commentSubmitting || !commentHasContent}>
                     {commentSubmitting ? "Sending..." : "Comment"}
                   </button>
                 </div>
-              </form>}
+              </form> : <p className="comment-empty muted">You have view-only access to comments.</p>}
               {newestComments.length ? (
                 <ol className="comment-list" role="list">
                   {newestComments.map((cm) => (
