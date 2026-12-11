@@ -303,6 +303,23 @@ export default function BoardPage({ user }) {
     }));
   }, [lists, filter, prio, labelId, memberFilterIds, moduleFilterIds]);
 
+  const summary = useMemo(() => {
+    if (!memberFilterIds.length) return report;
+
+    const now = Date.now();
+    const counts = { total: 0, overdue: 0 };
+    for (const list of filteredLists) {
+      if (list.archived) continue;
+      counts.total += list.cards.length;
+      for (const card of list.cards) {
+        if (card.status !== "done" && parseServerDate(card.due_date)?.getTime() < now) {
+          counts.overdue += 1;
+        }
+      }
+    }
+    return counts;
+  }, [filteredLists, memberFilterIds.length, report]);
+
   async function addList(e) {
     e.preventDefault();
     if (!newList.trim()) return;
@@ -538,9 +555,9 @@ export default function BoardPage({ user }) {
             <h2 style={{ margin: 0 }}>{board.name}</h2>
             <div className="muted">
               {board.description}
-              {report && (
+              {summary && (
                 <span className="board-summary">
-                  · {report.total} cards · {report.overdue} overdue
+                  · {summary.total} cards · {summary.overdue} overdue
                 </span>
               )}
             </div>

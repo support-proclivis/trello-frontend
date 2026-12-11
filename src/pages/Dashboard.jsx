@@ -9,6 +9,14 @@ import MemberDashboard from "./MemberDashboard.jsx";
 import { useActionFeedback } from "../components/ActionFeedback.jsx";
 import { CardModal } from "./BoardPage.jsx";
 
+const DEFAULT_BOARD_BACKGROUND = "#0d7377";
+
+function toColorPickerValue(background) {
+  const hex = background.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)?.[1];
+  if (!hex) return DEFAULT_BOARD_BACKGROUND;
+  return `#${hex.length === 3 ? hex.replace(/./g, (digit) => digit + digit) : hex}`.toLowerCase();
+}
+
 export default function Dashboard({ user }) {
   const { runAction, notify } = useActionFeedback();
   const nav = useNavigate();
@@ -25,7 +33,7 @@ export default function Dashboard({ user }) {
   const [cardSearchLoading, setCardSearchLoading] = useState(false);
   const [cardSearchError, setCardSearchError] = useState("");
   const [form, setForm] = useState({ name: "", code: "", description: "" });
-  const [boardForm, setBoardForm] = useState({ name: "", description: "", background: "#0d7377" });
+  const [boardForm, setBoardForm] = useState({ name: "", description: "", background: DEFAULT_BOARD_BACKGROUND });
   const [error, setError] = useState("");
   const [workspacesLoaded, setWorkspacesLoaded] = useState(false);
   const [selectedMemberId, setSelectedMemberId] = useState("");
@@ -260,7 +268,7 @@ export default function Dashboard({ user }) {
           body: JSON.stringify(boardForm),
         });
         setEditingBoard(null);
-        setBoardForm({ name: "", description: "", background: "#0d7377" });
+        setBoardForm({ name: "", description: "", background: DEFAULT_BOARD_BACKGROUND });
         await load();
       } else {
         const b = await api("/api/boards", {
@@ -278,7 +286,12 @@ export default function Dashboard({ user }) {
     e.stopPropagation();
     setEditingBoard(board);
     setShowBoard(null);
-    setBoardForm({ name: board.name, description: board.description, background: board.background });
+    setBoardForm({ name: board.name, description: board.description, background: board.background ?? DEFAULT_BOARD_BACKGROUND });
+  }
+
+  function changeBoardBackground(event) {
+    const background = event.target.value;
+    setBoardForm((current) => ({ ...current, background }));
   }
 
   async function deleteBoard(e, board) {
@@ -295,7 +308,7 @@ export default function Dashboard({ user }) {
   function closeBoardForm() {
     setShowBoard(null);
     setEditingBoard(null);
-    setBoardForm({ name: "", description: "", background: "#0d7377" });
+    setBoardForm({ name: "", description: "", background: DEFAULT_BOARD_BACKGROUND });
   }
 
   async function addMember(wsId, userId) {
@@ -811,7 +824,18 @@ export default function Dashboard({ user }) {
             )}
             <div className="field"><label>Name</label><input required value={boardForm.name} onChange={(e) => setBoardForm({ ...boardForm, name: e.target.value })} /></div>
             <div className="field"><label>Description</label><textarea value={boardForm.description} onChange={(e) => setBoardForm({ ...boardForm, description: e.target.value })} /></div>
-            <div className="field"><label>Background</label><input value={boardForm.background} onChange={(e) => setBoardForm({ ...boardForm, background: e.target.value })} /></div>
+            <div className="field">
+              <label htmlFor="board-background">Background</label>
+              <div className="board-background-picker">
+                <input id="board-background" value={boardForm.background} onChange={changeBoardBackground} />
+                <input
+                  type="color"
+                  aria-label="Choose background color"
+                  value={toColorPickerValue(boardForm.background)}
+                  onChange={changeBoardBackground}
+                />
+              </div>
+            </div>
             <div style={{ display: "flex", gap: 8 }}>
               <button className="btn">{editingBoard ? "Save changes" : "Create"}</button>
               <button type="button" className="btn ghost" onClick={closeBoardForm}>Cancel</button>
