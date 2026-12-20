@@ -1,0 +1,8 @@
+{
+  "appId": "in.proclivis.boardly",
+  "appName": "Boardly",
+  "webDir": "dist-mobile",
+  "server": {
+    "hostname": "mobile.boardly.proclivis.in"
+  }
+}

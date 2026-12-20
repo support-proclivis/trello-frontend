@@ -32,7 +32,7 @@ async function request(path, options, isWrite = false) {
   if (!(options.body instanceof FormData) && options.body && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
-  const res = await readResponse(() => fetch(path, { ...options, headers }), isWrite);
+  const res = await readResponse(() => fetch(`${__BOARDLY_API_ORIGIN__}${path}`, { ...options, headers }), isWrite);
   if (res.status === 401) {
     setToken(null);
     if (!window.location.pathname.startsWith("/login")) {

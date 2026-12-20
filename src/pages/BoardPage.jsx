@@ -13,6 +13,10 @@ const MEMBER_ROLE_GROUPS = [
   { value: "tester", label: "Tester" },
   { value: "", label: "Unassigned" },
 ];
+const CARD_COMPLETION_TEAMS = [
+  { field: "frontend_completed", label: "Frontend" },
+  { field: "backend_completed", label: "Backend" },
+];
 const LIST_DRAG_TYPE = "application/x-boardly-list";
 const EXPORT_COLUMNS = [
   { key: "card_uid", label: "Card ID" },
@@ -82,6 +86,12 @@ function formatSystemCommentBody(body) {
 
 function formatActivityMessage(activity, members) {
   const actor = activity.actor?.username || "A user";
+  const team = CARD_COMPLETION_TEAMS.find(({ field }) => field === activity.field);
+  if (activity.action === "update" && team) {
+    return activity.new_value === "True"
+      ? `${actor} marked ${team.label} as complete`
+      : `${actor} reopened ${team.label}`;
+  }
   if (activity.action === "update" && activity.field === "status") {
     if (activity.new_value === "done") return `${actor} marked as completed`;
     if (activity.old_value === "done" && activity.new_value === "open") {
@@ -91,6 +101,76 @@ function formatActivityMessage(activity, members) {
   const oldValue = formatActivityValue(activity.field, activity.old_value, members);
   const newValue = formatActivityValue(activity.field, activity.new_value, members);
   return `${actor} ${activity.action} ${activity.field} ${oldValue ? `${oldValue} -> ${newValue}` : newValue}`;
+}
+
+function CardCompletionButtons({ card, disabled, onToggle }) {
+  return (
+    <div className="card-completion-buttons" role="group" aria-label={`Team completion for ${card.title}`}>
+      {CARD_COMPLETION_TEAMS.map((team) => {
+        const completed = card[team.field] ?? (card.status === "done");
+        return (
+          <button
+            key={team.field}
+            type="button"
+            className={`card-completion${completed ? " is-completed" : ""}`}
+            aria-pressed={completed}
+            disabled={disabled}
+            title={completed ? `Reopen ${team.label}` : `Mark ${team.label} as complete`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggle(team, !completed);
+            }}
+            onDragStart={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+          >
+            <span className="card-completion-check" aria-hidden="true">{completed ? "✓" : ""}</span>
+            {team.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function useMemberWorkloads(boardId, enabled, source) {
+  const [result, setResult] = useState(null);
+
+  useEffect(() => {
+    setResult(null);
+    if (!enabled) return undefined;
+    const controller = new AbortController();
+    api(`/api/boards/${boardId}/member-workloads`, { signal: controller.signal })
+      .then((counts) => { if (!controller.signal.aborted) setResult({ counts }); })
+      .catch(() => { if (!controller.signal.aborted) setResult({ error: true }); });
+    return () => controller.abort();
+  }, [boardId, enabled, source]);
+
+  return result;
+}
+
+function MemberWorkloadCount({ count }) {
+  if (!Number.isInteger(count)) return null;
+  return (
+    <span className="badge member-workload-count" title="Pending cards on boards you can both access">
+      {count} pending
+    </span>
+  );
+}
+
+async function saveTeamCompletion(cardId, field, completed) {
+  const updated = await api(`/api/cards/${cardId}`, {
+    method: "PUT",
+    body: JSON.stringify({ [field]: completed }),
+  });
+  if (typeof updated?.[field] !== "boolean") {
+    throw new Error("Update the backend to enable team completion.");
+  }
+  if (updated[field] !== completed) {
+    throw new Error("The server did not confirm the completion change. Refresh the card and try again.");
+  }
+  return updated;
 }
 
 function formatActivityValue(field, value, members) {
@@ -193,6 +273,7 @@ export default function BoardPage({ user }) {
   const location = useLocation();
   const navigate = useNavigate();
   const boardSwitcherRef = useRef(null);
+  const cardFilterInputRef = useRef(null);
   const memberFilterRef = useRef(null);
   const moduleFilterRef = useRef(null);
   const [board, setBoard] = useState(null);
@@ -218,6 +299,9 @@ export default function BoardPage({ user }) {
   const [showImport, setShowImport] = useState(false);
   const [showArchivedCards, setShowArchivedCards] = useState(false);
   const [showBoardMembers, setShowBoardMembers] = useState(false);
+  const showMemberWorkloads = board?.is_workspace_admin === true && board.writable === true
+    && board.members.some((member) => member.member_category);
+  const memberWorkloads = useMemberWorkloads(board?.id, showMemberFilter && showMemberWorkloads, board);
 
   useEffect(() => {
     if (!showBoardSwitcher) return undefined;
@@ -289,6 +373,7 @@ export default function BoardPage({ user }) {
   }, [id]);
 
   const lists = board?.lists || [];
+  const hasActiveFilters = Boolean(filter || prio || labelId || memberFilterIds.length || moduleFilterIds.length);
   const filteredLists = useMemo(() => {
     return lists.map((l) => ({
       ...l,
@@ -302,6 +387,17 @@ export default function BoardPage({ user }) {
       }),
     }));
   }, [lists, filter, prio, labelId, memberFilterIds, moduleFilterIds]);
+
+  function clearBoardFilters() {
+    setFilter("");
+    setPrio("");
+    setLabelId("");
+    setMemberFilterIds([]);
+    setModuleFilterIds([]);
+    setShowMemberFilter(false);
+    setShowModuleFilter(false);
+    cardFilterInputRef.current?.focus();
+  }
 
   const summary = useMemo(() => {
     if (!memberFilterIds.length) return report;
@@ -413,15 +509,15 @@ export default function BoardPage({ user }) {
     }
   }
 
-  async function toggleCardCompletion(card) {
-    const status = card.status === "done" ? "open" : "done";
-    const updated = await runAction({ key: `board-card:${card.id}`, pending: "Updating card status…", success: status === "done" ? "Card marked complete." : "Card reopened." }, () => api(`/api/cards/${card.id}`, {
-      method: "PUT",
-      body: JSON.stringify({ status }),
-    }));
+  async function toggleCardCompletion(card, { field, label }, completed) {
+    const updated = await runAction({
+      key: `board-card:${card.id}`,
+      pending: `Updating ${label} completion…`,
+      success: completed ? `${label} marked complete.` : `${label} reopened.`,
+    }, () => saveTeamCompletion(card.id, field, completed));
     if (updated) {
       applyCard(updated);
-      refreshReport();
+      if (updated.status !== card.status) refreshReport();
     }
   }
 
@@ -445,18 +541,20 @@ export default function BoardPage({ user }) {
     </div>
   );
 
+  const visibleLists = filteredLists.filter((list) => !list.archived);
+
   return (
     <div className="app-shell">
       <Topbar
         user={user}
         extra={
           <>
-            <input className="search" placeholder="Filter cards" value={filter} onChange={(e) => setFilter(e.target.value)} />
-            <select className="search" value={prio} onChange={(e) => setPrio(e.target.value)}>
+            <input ref={cardFilterInputRef} className="search" aria-label="Filter cards" placeholder="Filter cards" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <select className="search" aria-label="Filter cards by priority" value={prio} onChange={(e) => setPrio(e.target.value)}>
               <option value="">All priorities</option>
               {sortAlphabetically(PRIOS).map((p) => <option key={p} value={p}>{p}</option>)}
             </select>
-            <select className="search" value={labelId} onChange={(e) => setLabelId(e.target.value)}>
+            <select className="search" aria-label="Filter cards by label" value={labelId} onChange={(e) => setLabelId(e.target.value)}>
               <option value="">All labels</option>
               {sortAlphabetically(board.labels, (label) => label.name).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
             </select>
@@ -494,8 +592,8 @@ export default function BoardPage({ user }) {
                     <div className="member-filter-empty">No modules available.</div>
                   )}
                   {!!moduleFilterIds.length && (
-                    <button className="btn ghost small" type="button" onClick={() => setModuleFilterIds([])}>
-                      Clear modules
+                    <button className="btn ghost small member-filter-clear" type="button" aria-label="Clear module selection" onClick={() => setModuleFilterIds([])}>
+                      Clear selection
                     </button>
                   )}
                 </div>
@@ -517,6 +615,11 @@ export default function BoardPage({ user }) {
               </button>
               {showMemberFilter && (
                 <div className="member-filter-options" role="listbox" aria-label="Filter cards by members" aria-multiselectable="true">
+                  {showMemberWorkloads && !memberWorkloads?.counts && (
+                    <div className="member-filter-empty" role="status">
+                      {memberWorkloads?.error ? "Pending card counts unavailable." : "Loading pending card counts…"}
+                    </div>
+                  )}
                   {sortAlphabetically(board.members, (member) => member.first_name || member.username).map((member) => (
                     <label className="member-filter-option" key={member.id}>
                       <input
@@ -528,18 +631,29 @@ export default function BoardPage({ user }) {
                             : [...selected, member.id]
                         ))}
                       />
-                      <span>
+                      <span className="member-filter-name">
                         {member.member_category
                           ? `[${member.member_category.charAt(0).toUpperCase() + member.member_category.slice(1)}] `
                           : ""}
                         {member.first_name || member.username}
                       </span>
+                      {showMemberWorkloads && <MemberWorkloadCount count={memberWorkloads?.counts?.[member.id]} />}
                     </label>
                   ))}
                   {!board.members.length && <div className="member-filter-empty">No board members available.</div>}
+                  {!!memberFilterIds.length && (
+                    <button className="btn ghost small member-filter-clear" type="button" aria-label="Clear member selection" onClick={() => setMemberFilterIds([])}>
+                      Clear selection
+                    </button>
+                  )}
                 </div>
               )}
             </div>
+            {hasActiveFilters && (
+              <button className="btn ghost small board-clear-filters" type="button" onClick={clearBoardFilters}>
+                Clear filters
+              </button>
+            )}
           </>
         }
       />
@@ -562,7 +676,7 @@ export default function BoardPage({ user }) {
               )}
             </div>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div className="board-actions">
             {board.can_manage_board_members && (
               <button className="btn ghost small" onClick={() => setShowBoardMembers(true)}>Manage members</button>
             )}
@@ -571,12 +685,23 @@ export default function BoardPage({ user }) {
             )}
             <button className="btn ghost small" onClick={() => setShowImport(true)}>Import Excel</button>
             <button className="btn ghost small" onClick={() => setShowExport(true)}>Export Excel</button>
-            <form onSubmit={addList} style={{ display: "flex", gap: 6 }}>
+            <form onSubmit={addList} className="board-add-list">
               <input className="search" placeholder="New list" value={newList} onChange={(e) => setNewList(e.target.value)} />
               <button className="btn small">Add</button>
             </form>
           </div>
         </div>
+        {visibleLists.length > 1 && (
+          <label className="board-list-picker">
+            Jump to list
+            <select className="search" value="" onChange={(event) => {
+              document.getElementById(`board-list-${event.target.value}`)?.scrollIntoView({ block: "nearest", inline: "start" });
+            }}>
+              <option value="" disabled>Choose a list</option>
+              {visibleLists.map((list) => <option key={list.id} value={list.id}>{list.name}</option>)}
+            </select>
+          </label>
+        )}
         {error && <div className="error" role="alert" style={{ padding: "8px 18px 0" }}>{error}</div>}
         <div
           className="lists"
@@ -591,7 +716,7 @@ export default function BoardPage({ user }) {
             setDragOverListId(null);
           }}
         >
-          {filteredLists.filter((l) => !l.archived).map((list) => {
+          {visibleLists.map((list) => {
             const listIndex = lists.findIndex((item) => item.id === list.id);
             return (
             <ListColumn
@@ -614,6 +739,7 @@ export default function BoardPage({ user }) {
               onAdd={(t, due) => addCard(list.id, t, due)}
               addingCard={isPending(`create-card:${list.id}`)}
               cardBusy={(cardId) => isPending(`board-card:${cardId}`)}
+              canEditCards={board.writable !== false}
               onOpen={setCard}
               onToggleCompletion={toggleCardCompletion}
               onDropCard={(cardId) => moveCard(cardId, list.id)}
@@ -1024,6 +1150,7 @@ function ListColumn({
   onAdd,
   addingCard,
   cardBusy,
+  canEditCards,
   onOpen,
   onToggleCompletion,
   onDropCard,
@@ -1088,6 +1215,7 @@ function ListColumn({
   return (
     <section
       className={`list${isDragging ? " is-list-dragging" : ""}${isDropTarget ? " is-list-drop-target" : ""}`}
+      id={`board-list-${list.id}`}
       data-list-index={listIndex}
       onDragOver={(e) => {
         e.preventDefault();
@@ -1197,25 +1325,12 @@ function ListColumn({
                 {c.labels.map((l) => <span key={l.id} className="label" style={{ background: l.color }} />)}
                 {(c.modules || []).map((module) => <span key={module.id} className="module-tag">{module.name}</span>)}
               </div>
-              <div className="card-title-row">
-                <button
-                  type="button"
-                  className={`card-completion${c.status === "done" ? " is-completed" : ""}`}
-                  aria-label={c.status === "done" ? `Mark ${c.title} as not completed` : `Mark ${c.title} as completed`}
-                  aria-pressed={c.status === "done"}
-                  disabled={cardBusy(c.id)}
-                  title={c.status === "done" ? "Mark as not completed" : "Mark as completed"}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onToggleCompletion(c);
-                  }}
-                  onDragStart={(event) => event.preventDefault()}
-                  draggable={false}
-                >
-                  {c.status === "done" ? "✓" : ""}
-                </button>
-                <div className="card-title">{c.title}</div>
-              </div>
+              <div className="card-title">{c.title}</div>
+              <CardCompletionButtons
+                card={c}
+                disabled={!canEditCards || cardBusy(c.id)}
+                onToggle={(team, completed) => onToggleCompletion(c, team, completed)}
+              />
               <div className="card-meta">
                 <span className={`prio ${c.priority}`}>{c.priority}</span>
                 <span>{c.card_uid}</span>
@@ -1296,7 +1411,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
   const [showModuleOptions, setShowModuleOptions] = useState(false);
   const [transferError, setTransferError] = useState("");
   const transferring = busy("transfer");
-  const updatingCompletion = busy("status");
+  const updatingCompletion = busy("completion");
   const commentTextareaRef = useRef(null);
   const commentFileInputRef = useRef(null);
   const descriptionTextareaRef = useRef(null);
@@ -1306,6 +1421,9 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
   const selectedModules = card.modules || [];
   const watching = card.watchers?.includes(user?.id);
   const canAttachToComment = board.writable === true;
+  const canAssignMembers = board.writable !== false;
+  const showMemberWorkloads = canAssignMembers && board.members.some((member) => member.member_category);
+  const memberWorkloads = useMemberWorkloads(board.id, showMemberOptions && showMemberWorkloads, card);
   const commentHasContent = Boolean(comment.trim() || commentFiles.length);
   const newestComments = useMemo(() => [...card.comments].sort((first, second) => {
     const firstTime = parseServerDate(first.created_at)?.getTime() || 0;
@@ -1582,12 +1700,13 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
     ));
   }
 
-  async function toggleCompletion() {
-    onError("");
-    const status = card.status === "done" ? "open" : "done";
-    await mutateCard("status", "Updating card status…", status === "done" ? "Card marked complete." : "Card reopened.", () => (
-      api(`/api/cards/${card.id}`, { method: "PUT", body: JSON.stringify({ status }) })
-    ));
+  async function toggleCompletion({ field, label }, completed) {
+    await mutateCard(
+      "completion",
+      `Updating ${label} completion…`,
+      completed ? `${label} marked complete.` : `${label} reopened.`,
+      () => saveTeamCompletion(card.id, field, completed),
+    );
   }
 
   async function transfer(payload) {
@@ -1630,30 +1749,22 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
           <div className="modal-card-heading">
             <div className="muted modal-card-id">{card.card_uid}</div>
             {showStatus && <span className="badge member-card-status">Status: {card.status || "Open"}</span>}
-            <div className="modal-card-title-row">
-              <button
-                type="button"
-                className={`card-completion modal-card-completion${card.status === "done" ? " is-completed" : ""}`}
-                onClick={toggleCompletion}
-                disabled={updatingCompletion}
-                aria-label={card.status === "done" ? "Mark as not completed" : "Mark as completed"}
-                aria-pressed={card.status === "done"}
-                title={updatingCompletion ? "Updating completion" : card.status === "done" ? "Mark as not completed" : "Mark as completed"}
-              >
-                {card.status === "done" ? "✓" : ""}
-              </button>
-              <textarea
-                className="modal-card-title-input"
-                value={title}
-                rows={2}
-                aria-label="Card title"
-                disabled={busy("title")}
-                onChange={(e) => setTitle(e.target.value.replace(/[\r\n]+/g, " "))}
-                onBlur={() => {
-                  if (title !== card.title) void save({ title });
-                }}
-              />
-            </div>
+            <textarea
+              className="modal-card-title-input"
+              value={title}
+              rows={2}
+              aria-label="Card title"
+              disabled={busy("title")}
+              onChange={(e) => setTitle(e.target.value.replace(/[\r\n]+/g, " "))}
+              onBlur={() => {
+                if (title !== card.title) void save({ title });
+              }}
+            />
+            <CardCompletionButtons
+              card={card}
+              disabled={board.writable === false || updatingCompletion || card.archived}
+              onToggle={toggleCompletion}
+            />
           </div>
           <button className="btn ghost small" onClick={onClose}>Close</button>
         </div>
@@ -1664,7 +1775,7 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
               {(card.modules || []).map((module) => <span key={module.id} className="module-tag">{module.name}</span>)}
               {dueInfo && (
                 <span className={`badge${card.status === "done" ? " is-completed" : dueInfo.overdue ? " is-overdue" : dueInfo.today ? " is-today" : ""}`}>
-                  {dueInfo.overdue ? "Overdue" : dueInfo.today ? "Due today" : dueInfo.text}
+                  {card.status === "done" ? dueInfo.text : dueInfo.overdue ? "Overdue" : dueInfo.today ? "Due today" : dueInfo.text}
                 </span>
               )}
               <span className={`prio ${card.priority}`}>{card.priority}</span>
@@ -1798,6 +1909,11 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
               </button>
               {showMemberOptions && (
                 <div className="member-select-options" role="listbox" aria-label="Card members" aria-multiselectable="true">
+                  {showMemberWorkloads && !memberWorkloads?.counts && (
+                    <div className="member-select-empty" role="status">
+                      {memberWorkloads?.error ? "Pending card counts unavailable." : "Loading pending card counts…"}
+                    </div>
+                  )}
                   {MEMBER_ROLE_GROUPS.map((group) => {
                     const groupedMembers = sortAlphabetically(
                       board.members.filter((member) => (
@@ -1819,10 +1935,11 @@ export function CardModal({ card, board, user, error, onError, onClose, onChange
                               <input
                                 type="checkbox"
                                 checked={selected}
-                                disabled={busy(`member:${member.id}`)}
+                                disabled={!canAssignMembers || busy(`member:${member.id}`)}
                                 onChange={() => toggleMember(member.id)}
                               />
                               <span>{member.first_name || member.username}</span>
+                              {showMemberWorkloads && <MemberWorkloadCount count={memberWorkloads?.counts?.[member.id]} />}
                             </label>
                           );
                         })}

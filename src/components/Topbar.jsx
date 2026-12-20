@@ -1,12 +1,18 @@
-import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useId, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, setToken } from "../api";
 import { sortAlphabetically } from "../sorting.js";
 import { getThemePreference, setThemePreference } from "../theme.js";
 
 export default function Topbar({ user, extra }) {
   const nav = useNavigate();
+  const { pathname } = useLocation();
   const [theme, setTheme] = useState(getThemePreference);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuId = useId();
+  const menuButton = useRef(null);
+
+  useEffect(() => setMenuOpen(false), [pathname]);
 
   function changeTheme(event) {
     const selectedTheme = event.target.value;
@@ -21,12 +27,24 @@ export default function Topbar({ user, extra }) {
   }
   const initials = ((user?.first_name?.[0] || user?.username?.[0] || "U") + (user?.last_name?.[0] || "")).toUpperCase();
   return (
-    <header className="topbar">
+    <header className="topbar" onKeyDown={(event) => {
+      if (event.key === "Escape" && menuOpen) {
+        setMenuOpen(false);
+        menuButton.current?.focus();
+      }
+    }}>
       <Link to="/" className="brand">
         <div className="logo">B</div>
         Boardly
       </Link>
-      <div className="top-actions">
+      <button
+        type="button" className="btn ghost topbar-menu" ref={menuButton}
+        aria-controls={menuId} aria-expanded={menuOpen}
+        onClick={() => setMenuOpen((open) => !open)}
+      >
+        Menu
+      </button>
+      <div id={menuId} className="top-actions" data-open={menuOpen}>
         {extra}
         <select
           className="search theme-select"

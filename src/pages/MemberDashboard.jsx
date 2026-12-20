@@ -6,14 +6,17 @@ import { CardModal } from "./BoardPage.jsx";
 import { useActionFeedback } from "../components/ActionFeedback.jsx";
 
 const EXCLUDED_LIST_NAMES = new Set(["deployed in prod", "tested ok"]);
-const DEFAULT_UNCHECKED_LIST_NAMES = new Set([...EXCLUDED_LIST_NAMES, "deployed in qa", "done"]);
+const QA_LIST_NAME = "deployed in qa";
 
 function normalizeListName(name) {
   return String(name || "").trim().toLowerCase();
 }
 
-function defaultSelectedListNames(names) {
-  return names.filter((name) => !DEFAULT_UNCHECKED_LIST_NAMES.has(normalizeListName(name)));
+function isDefaultTaskList(name, category) {
+  const normalized = normalizeListName(name);
+  if (category === "tester") return normalized === QA_LIST_NAME;
+  if (normalized === QA_LIST_NAME || EXCLUDED_LIST_NAMES.has(normalized)) return false;
+  return normalized !== "done" || category === "frontend" || category === "backend";
 }
 
 function displayDueDate(value) {
@@ -93,15 +96,23 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
 
   useEffect(() => {
     let active = true;
+    setListOptionsLoading(true);
+    setListOptionsError("");
+    setSelectedListNames(null);
     const params = viewedMember?.id
       ? `?view_as_member_id=${encodeURIComponent(viewedMember.id)}`
       : "";
     api(`/api/accessible-boards${params}`)
       .then((boards) => {
         if (!active) return;
-        const names = [...new Set(boards.flatMap((board) => (
-          (board.lists || []).map((list) => list.name?.trim()).filter(Boolean)
-        )))].sort((left, right) => left.localeCompare(right));
+        const listDefaults = new Map();
+        for (const board of boards) {
+          for (const list of board.lists || []) {
+            const name = list.name?.trim();
+            if (!name) continue;
+            listDefaults.set(name, Boolean(listDefaults.get(name)) || isDefaultTaskList(name, board.member_category));
+          }
+        }
         const modulesByName = new Map();
         for (const module of boards.flatMap((board) => board.modules || [])) {
           const name = module.name?.trim();
@@ -109,8 +120,7 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
             modulesByName.set(name.toLowerCase(), name);
           }
         }
-        setListOptions(names);
-        setSelectedListNames(defaultSelectedListNames(names));
+        setListOptions([...listDefaults].sort(([left], [right]) => left.localeCompare(right)));
         setModuleOptions([...modulesByName.values()].sort((left, right) => left.localeCompare(right)));
         setSelectedModuleNames([]);
       })
@@ -249,12 +259,17 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
     ? [viewedMember.first_name, viewedMember.last_name].filter(Boolean).join(" ") || viewedMember.username || "Member"
     : [user?.first_name, user?.last_name].filter(Boolean).join(" ") || user?.username || "Member";
   const selectedBoard = createBoards.find((board) => String(board.id) === createBoardId);
+  const activeListNames = selectedListNames ?? listOptions.filter(([, selected]) => selected).map(([name]) => name);
   const visibleCards = cards.filter((card) => (
-    query.trim() || dateFrom || dateTo || selectedListNames === null || selectedListNames.includes(card.list_name)
+    query.trim() || dateFrom || dateTo || (selectedListNames === null
+      ? isDefaultTaskList(card.list_name, card.member_category)
+      : selectedListNames.includes(card.list_name.trim()))
   ) && (
     !selectedModuleNames.length
     || (card.modules || []).some((module) => selectedModuleNames.includes(module.name.toLowerCase()))
   ));
+  const cardCount = visibleCards.filter((card) => card.counts_toward_workload !== false).length;
+  const showingWorkload = Boolean(viewedMember?.member_category || cards.some((card) => card.member_category));
 
   return (
     <div className="app-shell">
@@ -299,20 +314,20 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
             >
               {listOptionsLoading
                 ? "Loading lists..."
-                : `Lists (${selectedListNames?.length || 0}/${listOptions.length})`}
+                : `Lists (${activeListNames.length}/${listOptions.length})`}
               <span aria-hidden="true">{showListFilter ? "▴" : "▾"}</span>
             </button>
             {showListFilter && (
               <div className="member-filter-options" role="listbox" aria-label="Filter cards by list name" aria-multiselectable="true">
                 {listOptionsLoading && <div className="member-filter-empty">Loading list names...</div>}
                 {listOptionsError && <div className="member-filter-empty">List names unavailable.</div>}
-                {!listOptionsLoading && !listOptionsError && listOptions.map((name) => (
+                {!listOptionsLoading && !listOptionsError && listOptions.map(([name]) => (
                   <label className="member-filter-option" key={name}>
                     <input
                       type="checkbox"
-                      checked={selectedListNames?.includes(name) || false}
+                      checked={activeListNames.includes(name)}
                       onChange={() => setSelectedListNames((selected) => {
-                        const current = selected || [];
+                        const current = selected ?? activeListNames;
                         return current.includes(name)
                           ? current.filter((selectedName) => selectedName !== name)
                           : [...current, name];
@@ -374,9 +389,7 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
               setDateFrom("");
               setDateTo("");
               setSelectedModuleNames([]);
-              if (!listOptionsLoading && !listOptionsError) {
-                setSelectedListNames(defaultSelectedListNames(listOptions));
-              }
+              setSelectedListNames(null);
             }}
           >
             Clear filters
@@ -396,7 +409,7 @@ export default function MemberDashboard({ user, viewedMember = null, memberViewE
                 </span>
               )}
             </h2>
-            <span className="badge">{visibleCards.length} {visibleCards.length === 1 ? "card" : "cards"}</span>
+            <span className="badge">{cardCount} {showingWorkload ? "pending " : ""}{cardCount === 1 ? "card" : "cards"}</span>
           </div>
           {loading && <div className="muted member-task-message">Loading cards...</div>}
           {!loading && !error && !visibleCards.length && (
