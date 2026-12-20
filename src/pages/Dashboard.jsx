@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { sortAlphabetically } from "../sorting.js";
 import { istToday, parseServerDate } from "../dates";
 import Topbar from "../components/Topbar.jsx";
+import ArchivedBoards from "../components/ArchivedBoards.jsx";
 import MemberDashboard from "./MemberDashboard.jsx";
 import { useActionFeedback } from "../components/ActionFeedback.jsx";
 import { CardModal } from "./BoardPage.jsx";
@@ -18,8 +19,9 @@ function toColorPickerValue(background) {
 }
 
 export default function Dashboard({ user }) {
-  const { runAction, notify } = useActionFeedback();
+  const { runAction, isPending, notify } = useActionFeedback();
   const nav = useNavigate();
+  const { state } = useLocation();
   const [workspaces, setWorkspaces] = useState([]);
   const [users, setUsers] = useState([]);
   const [showWs, setShowWs] = useState(false);
@@ -294,6 +296,22 @@ export default function Dashboard({ user }) {
     }
   }
 
+  async function archiveBoard(event, board) {
+    event.stopPropagation();
+    const result = await runAction({
+      key: `archive-board:${board.id}`,
+      pending: "Archiving board…",
+      success: "Board archived. You can restore it from Archived boards.",
+    }, () => api(`/api/boards/${board.id}/archive`, { method: "POST" }));
+    if (!result) return;
+
+    setWorkspaces((current) => current.map((workspace) => {
+      if (!workspace.boards.some((item) => item.id === board.id)) return workspace;
+      const boards = workspace.boards.filter((item) => item.id !== board.id);
+      return { ...workspace, boards, board_count: boards.length };
+    }));
+  }
+
   function closeBoardForm() {
     setShowBoard(null);
     setEditingBoard(null);
@@ -548,7 +566,7 @@ export default function Dashboard({ user }) {
   }
 
   if (useMemberDashboard) {
-    return <MemberDashboard user={user} />;
+    return <MemberDashboard user={user} memberViewExtra={<ArchivedBoards onRestored={load} initialOpen={state?.openArchivedBoards === true} />} />;
   }
 
   if (!workspacesLoaded) {
@@ -640,7 +658,10 @@ export default function Dashboard({ user }) {
             <h1 style={{ margin: 0 }}>Workspaces</h1>
             <div className="muted">Organize boards, people, and delivery work.</div>
           </div>
-          <button className="btn" onClick={() => setShowWs(true)}>New workspace</button>
+          <div className="workspace-actions">
+            <ArchivedBoards onRestored={load} initialOpen={state?.openArchivedBoards === true} />
+            <button className="btn" onClick={() => setShowWs(true)}>New workspace</button>
+          </div>
         </div>
         {error && <div className="error">{error}</div>}
         {workspaces.map((ws) => {
@@ -682,10 +703,15 @@ export default function Dashboard({ user }) {
                   <div key={b.id} className="board-tile" style={{ background: b.background }} onClick={() => nav(`/board/${b.id}`)}>
                     <div className="board-tile-heading">
                       <div>{b.name} {b.visibility === "private" && <span className="badge">Private</span>}</div>
-                      {b.can_manage && (
+                      {(b.can_manage || b.can_archive) && (
                         <div className="board-tile-actions">
-                          <button className="btn ghost small" onClick={(e) => editBoard(e, b)}>Edit</button>
-                          <button className="btn danger small" onClick={(e) => deleteBoard(e, b)}>Delete</button>
+                          {b.can_manage && <button className="btn ghost small" onClick={(e) => editBoard(e, b)}>Edit</button>}
+                          {b.can_archive && (
+                            <button className="btn ghost small board-tile-archive" type="button" aria-label={`Archive ${b.name}`} disabled={isPending(`archive-board:${b.id}`)} onClick={(event) => archiveBoard(event, b)}>
+                              Archive
+                            </button>
+                          )}
+                          {b.can_manage && <button className="btn danger small" onClick={(e) => deleteBoard(e, b)}>Delete</button>}
                         </div>
                       )}
                     </div>

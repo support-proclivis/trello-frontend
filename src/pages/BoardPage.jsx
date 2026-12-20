@@ -4,6 +4,7 @@ import { api, apiDownload } from "../api";
 import { defaultTimeOnDateChange, formatISTDateTime, parseServerDate, toLocalInputValue } from "../dates";
 import { sortAlphabetically } from "../sorting.js";
 import Topbar from "../components/Topbar.jsx";
+import ArchivedCardDetails from "../components/ArchivedCardDetails.jsx";
 import { useActionFeedback } from "../components/ActionFeedback.jsx";
 
 const PRIOS = ["critical", "high", "medium", "low", "none"];
@@ -265,7 +266,7 @@ function CardAttachment({ attachment, onPreview, onDelete, deletingId }) {
   );
 }
 
-export default function BoardPage({ user }) {
+export default function BoardPage({ user, archivedView = false }) {
   const { id } = useParams();
   const { runAction, isPending } = useActionFeedback();
   const boardRequest = useRef(0);
@@ -299,6 +300,7 @@ export default function BoardPage({ user }) {
   const [showImport, setShowImport] = useState(false);
   const [showArchivedCards, setShowArchivedCards] = useState(false);
   const [showBoardMembers, setShowBoardMembers] = useState(false);
+  const readOnly = archivedView && board?.writable !== true;
   const showMemberWorkloads = board?.is_workspace_admin === true && board.writable === true
     && board.members.some((member) => member.member_category);
   const memberWorkloads = useMemberWorkloads(board?.id, showMemberFilter && showMemberWorkloads, board);
@@ -331,6 +333,7 @@ export default function BoardPage({ user }) {
   }, [showModuleFilter]);
 
   function refreshReport() {
+    if (archivedView) return;
     const request = ++reportRequest.current;
     api(`/api/reports/board/${id}`).then((result) => {
       if (request === reportRequest.current) setReport(result);
@@ -342,7 +345,7 @@ export default function BoardPage({ user }) {
   async function load() {
     const request = ++boardRequest.current;
     refreshReport();
-    const b = await api(`/api/boards/${id}`);
+    const b = await api(`/api/boards/${id}${archivedView ? "/archived-view" : ""}`);
     if (request !== boardRequest.current) return;
     setBoard(b);
     const requestedCardId = location.state?.openCardId;
@@ -370,7 +373,11 @@ export default function BoardPage({ user }) {
       })
       .catch((e) => setBoardSwitcherError(e.message));
     api("/api/notifications").then(setNotes).catch(() => {});
-  }, [id]);
+  }, [id, archivedView]);
+
+  function backToBoards() {
+    navigate("/", archivedView ? { state: { openArchivedBoards: true } } : undefined);
+  }
 
   const lists = board?.lists || [];
   const hasActiveFilters = Boolean(filter || prio || labelId || memberFilterIds.length || moduleFilterIds.length);
@@ -400,7 +407,7 @@ export default function BoardPage({ user }) {
   }
 
   const summary = useMemo(() => {
-    if (!memberFilterIds.length) return report;
+    if (!archivedView && !memberFilterIds.length) return report;
 
     const now = Date.now();
     const counts = { total: 0, overdue: 0 };
@@ -414,7 +421,7 @@ export default function BoardPage({ user }) {
       }
     }
     return counts;
-  }, [filteredLists, memberFilterIds.length, report]);
+  }, [archivedView, filteredLists, memberFilterIds.length, report]);
 
   async function addList(e) {
     e.preventDefault();
@@ -521,6 +528,15 @@ export default function BoardPage({ user }) {
     }
   }
 
+  async function archiveBoard() {
+    const result = await runAction({
+      key: `archive-board:${board.id}`,
+      pending: "Archiving board…",
+      success: "Board archived. You can restore it from Archived boards.",
+    }, () => api(`/api/boards/${board.id}/archive`, { method: "POST" }));
+    if (result) navigate("/", { replace: true });
+  }
+
   async function dropList(draggedListId, targetListId, afterTarget) {
     setDragOverListId(null);
     const draggedIndex = lists.findIndex((list) => list.id === draggedListId);
@@ -535,7 +551,10 @@ export default function BoardPage({ user }) {
       {error ? (
         <>
           <p role="alert">{error}</p>
-          <button className="btn" onClick={() => { setError(""); load().catch((failure) => setError(failure.message)); }}>Try again</button>
+          <div className="workspace-actions">
+            <button className="btn" onClick={() => { setError(""); load().catch((failure) => setError(failure.message)); }}>Try again</button>
+            <button type="button" className="btn ghost" onClick={backToBoards}>{archivedView ? "Back to archived boards" : "Back to boards"}</button>
+          </div>
         </>
       ) : <div className="action-loading" role="status"><span className="action-spinner" aria-hidden="true" />Loading board…</div>}
     </div>
@@ -669,6 +688,7 @@ export default function BoardPage({ user }) {
             <h2 style={{ margin: 0 }}>{board.name}</h2>
             <div className="muted">
               {board.description}
+              {archivedView && <span className="board-summary">{readOnly ? "Archived · Read-only" : "Archived"}</span>}
               {summary && (
                 <span className="board-summary">
                   · {summary.total} cards · {summary.overdue} overdue
@@ -677,18 +697,30 @@ export default function BoardPage({ user }) {
             </div>
           </div>
           <div className="board-actions">
-            {board.can_manage_board_members && (
-              <button className="btn ghost small" onClick={() => setShowBoardMembers(true)}>Manage members</button>
+            {archivedView && (
+              <button type="button" className="btn ghost small" onClick={backToBoards}>Back to archived boards</button>
             )}
-            {board.can_manage_archived_cards && (
-              <button className="btn ghost small" onClick={() => setShowArchivedCards(true)}>Archived cards</button>
+            {!readOnly && (
+              <>
+                {board.can_manage_board_members && (
+                  <button className="btn ghost small" onClick={() => setShowBoardMembers(true)}>Manage members</button>
+                )}
+                {board.can_manage_archived_cards && (
+                  <button className="btn ghost small" onClick={() => setShowArchivedCards(true)}>Archived cards</button>
+                )}
+                {!archivedView && board.can_archive && (
+                  <button type="button" className="btn ghost small" disabled={isPending(`archive-board:${board.id}`)} onClick={archiveBoard}>
+                    Archive board
+                  </button>
+                )}
+                <button className="btn ghost small" onClick={() => setShowImport(true)}>Import Excel</button>
+                <button className="btn ghost small" onClick={() => setShowExport(true)}>Export Excel</button>
+                <form onSubmit={addList} className="board-add-list">
+                  <input className="search" placeholder="New list" value={newList} onChange={(e) => setNewList(e.target.value)} />
+                  <button className="btn small">Add</button>
+                </form>
+              </>
             )}
-            <button className="btn ghost small" onClick={() => setShowImport(true)}>Import Excel</button>
-            <button className="btn ghost small" onClick={() => setShowExport(true)}>Export Excel</button>
-            <form onSubmit={addList} className="board-add-list">
-              <input className="search" placeholder="New list" value={newList} onChange={(e) => setNewList(e.target.value)} />
-              <button className="btn small">Add</button>
-            </form>
           </div>
         </div>
         {visibleLists.length > 1 && (
@@ -705,10 +737,10 @@ export default function BoardPage({ user }) {
         {error && <div className="error" role="alert" style={{ padding: "8px 18px 0" }}>{error}</div>}
         <div
           className="lists"
-          onDragOver={(e) => {
+          onDragOver={readOnly ? undefined : (e) => {
             if (e.dataTransfer.types.includes(LIST_DRAG_TYPE)) e.preventDefault();
           }}
-          onDrop={(e) => {
+          onDrop={readOnly ? undefined : (e) => {
             const movedListId = e.dataTransfer.getData(LIST_DRAG_TYPE);
             if (!movedListId) return;
             e.preventDefault();
@@ -722,6 +754,7 @@ export default function BoardPage({ user }) {
             <ListColumn
               key={list.id}
               list={list}
+              readOnly={readOnly}
               listIndex={listIndex}
               isDragging={draggingListId === list.id}
               isDropTarget={dragOverListId === list.id && draggingListId !== list.id}
@@ -751,7 +784,7 @@ export default function BoardPage({ user }) {
           })}
         </div>
       </div>
-      {showExport && (
+      {!readOnly && showExport && (
         <BoardExportModal
           boardId={board.id}
           boardName={board.name}
@@ -763,7 +796,7 @@ export default function BoardPage({ user }) {
           onClose={() => setShowExport(false)}
         />
       )}
-      {showImport && (
+      {!readOnly && showImport && (
         <BoardImportModal
           boardId={board.id}
           boardName={board.name}
@@ -771,21 +804,22 @@ export default function BoardPage({ user }) {
           onComplete={load}
         />
       )}
-      {showArchivedCards && (
+      {!readOnly && showArchivedCards && (
         <ArchivedCardsModal
           boardId={board.id}
           onClose={() => setShowArchivedCards(false)}
           onRestored={load}
         />
       )}
-      {showBoardMembers && (
+      {!readOnly && showBoardMembers && (
         <BoardMembersModal
           board={board}
           onClose={() => setShowBoardMembers(false)}
           onChanged={load}
         />
       )}
-      {card && <CardModal
+      {readOnly && card && <ArchivedCardDetails card={card} onClose={() => setCard(null)} />}
+      {!readOnly && card && <CardModal
         card={card}
         board={board}
         user={user}
@@ -813,7 +847,7 @@ export default function BoardPage({ user }) {
             navigate(`/board/${result.board_id}`);
           } else {
             try {
-              setBoard(await api(`/api/boards/${id}`));
+              await load();
             } catch (e) {
               setError(e.message);
             }
@@ -1140,6 +1174,7 @@ function BoardImportModal({ boardId, boardName, onClose, onComplete }) {
 
 function ListColumn({
   list,
+  readOnly,
   listIndex,
   isDragging,
   isDropTarget,
@@ -1217,11 +1252,11 @@ function ListColumn({
       className={`list${isDragging ? " is-list-dragging" : ""}${isDropTarget ? " is-list-drop-target" : ""}`}
       id={`board-list-${list.id}`}
       data-list-index={listIndex}
-      onDragOver={(e) => {
+      onDragOver={readOnly ? undefined : (e) => {
         e.preventDefault();
         if (e.dataTransfer.types.includes(LIST_DRAG_TYPE)) onListDragOver();
       }}
-      onDrop={(e) => {
+      onDrop={readOnly ? undefined : (e) => {
         const draggedListId = e.dataTransfer.getData(LIST_DRAG_TYPE);
         if (draggedListId) {
           e.preventDefault();
@@ -1235,7 +1270,7 @@ function ListColumn({
       }}
     >
       <div className="list-head">
-        {editing ? (
+        {!readOnly && editing ? (
           <form onSubmit={saveName} className="list-edit-form">
             <input aria-label="List name" className="search" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
             <button className="btn small">Save</button>
@@ -1244,7 +1279,7 @@ function ListColumn({
         ) : (
           <>
             <div className="list-title-wrap">
-              <span
+              {!readOnly && <span
                 className="list-drag-handle"
                 draggable
                 role="button"
@@ -1259,7 +1294,7 @@ function ListColumn({
                     onReorder(listIndex + (e.key === "ArrowRight" ? 1 : -1));
                   }
                 }}
-              >⠿</span>
+              >⠿</span>}
               <h3>{list.name} <span className="muted">{list.cards.length}{list.wip_limit ? `/${list.wip_limit}` : ""}</span></h3>
             </div>
             <div className="list-actions" ref={listActionsRef}>
@@ -1299,9 +1334,13 @@ function ListColumn({
                       {label}
                     </button>
                   ))}
-                  <div className="list-menu-divider" />
-                  <button type="button" onClick={() => { setShowListMenu(false); setEditing(true); }}>Edit list</button>
-                  <button type="button" className="is-danger" onClick={() => { setShowListMenu(false); onDelete(list); }}>Delete list</button>
+                  {!readOnly && (
+                    <>
+                      <div className="list-menu-divider" />
+                      <button type="button" onClick={() => { setShowListMenu(false); setEditing(true); }}>Edit list</button>
+                      <button type="button" className="is-danger" onClick={() => { setShowListMenu(false); onDelete(list); }}>Delete list</button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -1316,19 +1355,23 @@ function ListColumn({
             <article
               key={c.id}
               className="card"
-              draggable={!cardBusy(c.id)}
+              draggable={!readOnly && !cardBusy(c.id)}
               aria-busy={cardBusy(c.id) || undefined}
-              onDragStart={(e) => e.dataTransfer.setData("cardId", String(c.id))}
+              onDragStart={readOnly ? undefined : (e) => e.dataTransfer.setData("cardId", String(c.id))}
               onClick={() => { if (!cardBusy(c.id)) onOpen(c); }}
             >
               <div className="labels">
                 {c.labels.map((l) => <span key={l.id} className="label" style={{ background: l.color }} />)}
                 {(c.modules || []).map((module) => <span key={module.id} className="module-tag">{module.name}</span>)}
               </div>
-              <div className="card-title">{c.title}</div>
+              {readOnly ? (
+                <button type="button" className="card-title archived-card-title" onClick={(event) => { event.stopPropagation(); onOpen(c); }}>
+                  {c.title}
+                </button>
+              ) : <div className="card-title">{c.title}</div>}
               <CardCompletionButtons
                 card={c}
-                disabled={!canEditCards || cardBusy(c.id)}
+                disabled={readOnly || !canEditCards || cardBusy(c.id)}
                 onToggle={(team, completed) => onToggleCompletion(c, team, completed)}
               />
               <div className="card-meta">
@@ -1348,7 +1391,7 @@ function ListColumn({
           );
         })}
       </div>
-      <form
+      {!readOnly && <form
         onSubmit={async (e) => {
           e.preventDefault();
           if (!title.trim() || !dueDate || addingCard) return;
@@ -1378,7 +1421,7 @@ function ListColumn({
           required
         />
         <button className="btn small" disabled={addingCard || !title.trim() || !dueDate}>{addingCard ? "Adding…" : "Add"}</button>
-      </form>
+      </form>}
     </section>
   );
 }
