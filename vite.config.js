@@ -8,9 +8,18 @@ export default defineConfig(({ mode }) => {
     .split(",")
     .map((h) => h.trim())
     .filter(Boolean);
+  let apiOrigin = "";
+  if (mode === "mobile") {
+    const url = new URL(env.VITE_MOBILE_API_ORIGIN || "https://boardly.proclivis.in");
+    if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+      throw new Error("VITE_MOBILE_API_ORIGIN must be an HTTPS origin, without a path or credentials.");
+    }
+    apiOrigin = url.origin;
+  }
 
   return {
     plugins: [react()],
+    define: { __BOARDLY_API_ORIGIN__: JSON.stringify(apiOrigin) },
     server: {
       host: "0.0.0.0",
       port,

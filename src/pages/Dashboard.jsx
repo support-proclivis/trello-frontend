@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { sortAlphabetically } from "../sorting.js";
-import { parseServerDate } from "../dates";
+import { istToday, parseServerDate } from "../dates";
 import Topbar from "../components/Topbar.jsx";
 import MemberDashboard from "./MemberDashboard.jsx";
 import { useActionFeedback } from "../components/ActionFeedback.jsx";
@@ -52,17 +52,6 @@ export default function Dashboard({ user }) {
   const [moduleLoading, setModuleLoading] = useState(false);
   const [moduleSaving, setModuleSaving] = useState(false);
   const [moduleError, setModuleError] = useState("");
-
-  function istToday() {
-    const parts = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Kolkata",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).formatToParts(new Date());
-    const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-    return `${values.year}-${values.month}-${values.day}`;
-  }
 
   function displayDueDate(value) {
     const date = parseServerDate(value);
@@ -353,6 +342,7 @@ export default function Dashboard({ user }) {
     ["workspace_admin", "board_admin"].includes(ws.role),
   );
   const isAdminDashboard = workspaces.some((ws) => ws.is_admin);
+  const canViewPerformance = isAdminDashboard && workspaces.some((ws) => ws.role === "workspace_admin");
   const hasMemberWorkspaceRole = workspaces.some((ws) => ws.role === "member");
   const viewMembers = Array.from(
     workspaces
@@ -607,37 +597,42 @@ export default function Dashboard({ user }) {
     <div className="app-shell">
       <Topbar
         user={user}
-        extra={isAdminDashboard ? (
+        extra={(
           <>
-            <button
-              type="button"
-              className="nav-link top-due-button"
-              onClick={() => setDueTodayOpen(true)}
-            >
-              Due Today
-            </button>
-            <select
-              className="search member-view-select"
-              aria-label="View dashboard as member"
-              title="View dashboard as member"
-              value={selectedMemberId}
-              onChange={(event) => setSelectedMemberId(event.target.value)}
-            >
-              <option value="">Admin view</option>
-              {sortAlphabetically(
-                viewMembers,
-                (member) => [member.first_name, member.last_name].filter(Boolean).join(" ") || member.username,
-              ).map((member) => (
-                <option key={member.id} value={member.id}>
-                  {member.member_category
-                    ? `[${member.member_category.charAt(0).toUpperCase() + member.member_category.slice(1)}] `
-                    : "[Unassigned] "}
-                  {[member.first_name, member.last_name].filter(Boolean).join(" ") || member.username}
-                </option>
-              ))}
-            </select>
+            {canViewPerformance && <Link className="nav-link" to="/member-performance">Member performance</Link>}
+            {isAdminDashboard && (
+              <>
+                <button
+                  type="button"
+                  className="nav-link top-due-button"
+                  onClick={() => setDueTodayOpen(true)}
+                >
+                  Due Today
+                </button>
+                <select
+                  className="search member-view-select"
+                  aria-label="View dashboard as member"
+                  title="View dashboard as member"
+                  value={selectedMemberId}
+                  onChange={(event) => setSelectedMemberId(event.target.value)}
+                >
+                  <option value="">Admin view</option>
+                  {sortAlphabetically(
+                    viewMembers,
+                    (member) => [member.first_name, member.last_name].filter(Boolean).join(" ") || member.username,
+                  ).map((member) => (
+                    <option key={member.id} value={member.id}>
+                      {member.member_category
+                        ? `[${member.member_category.charAt(0).toUpperCase() + member.member_category.slice(1)}] `
+                        : "[Unassigned] "}
+                      {[member.first_name, member.last_name].filter(Boolean).join(" ") || member.username}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
           </>
-        ) : null}
+        )}
       />
       <div className="page">
         <div className="h-row">
@@ -657,7 +652,7 @@ export default function Dashboard({ user }) {
                   <strong>{ws.name}</strong> <span className="badge">{ws.code}</span>
                   <div className="muted">{ws.description}</div>
                 </div>
-                <div style={{ display: "flex", gap: 8 }}>
+                <div className="workspace-actions">
                   {ws.role === "workspace_admin" && (
                     <>
                       <button className="btn ghost small" onClick={() => openCardSearch(ws)}>Search cards</button>

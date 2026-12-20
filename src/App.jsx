@@ -7,6 +7,7 @@ import BoardPage from "./pages/BoardPage.jsx";
 import Profile from "./pages/Profile.jsx";
 import Members from "./pages/Members.jsx";
 import InviteAccept from "./pages/InviteAccept.jsx";
+import MemberPerformance from "./pages/MemberPerformance.jsx";
 
 function Protected({ children }) {
   const [user, setUser] = useState(null);
@@ -74,6 +75,14 @@ export default function App() {
         element={
           <Protected>
             {(ctx) => <Members {...ctx} />}
+          </Protected>
+        }
+      />
+      <Route
+        path="/member-performance"
+        element={
+          <Protected>
+            {(ctx) => <MemberPerformance {...ctx} />}
           </Protected>
         }
       />
