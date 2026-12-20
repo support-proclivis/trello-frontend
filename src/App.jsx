@@ -63,6 +63,14 @@ export default function App() {
         }
       />
       <Route
+        path="/board/:id/archived"
+        element={
+          <Protected>
+            {(ctx) => <BoardPage key="archived-board" {...ctx} archivedView />}
+          </Protected>
+        }
+      />
+      <Route
         path="/profile"
         element={
           <Protected>
