@@ -3,3 +3,8 @@ node_modules/
 *.log
 *.err
 dist-mobile/
+artifacts/mobile/
+*.jks
+*.keystore
+*.p12
+*.mobileprovision

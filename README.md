@@ -2,15 +2,27 @@
 
 ## Boardly mobile builds
 
-The iOS project bundles the React app and connects to `https://boardly.proclivis.in`. For a staging build, set `VITE_MOBILE_API_ORIGIN` to the staging HTTPS origin before building. The app identifier is `in.proclivis.boardly`.
+The Android and iOS projects bundle the React app and connect to `https://boardly.proclivis.in`. For a staging build, set `VITE_MOBILE_API_ORIGIN` to the staging HTTPS origin before building. Both apps use the identifier `in.proclivis.boardly`.
 
-The API host needs a TLS certificate valid for its hostname. Add this origin to the backend's existing `CORS_ALLOWED_ORIGINS` before connecting the iOS build.
+The API host needs a TLS certificate valid for its hostname. Add both app origins to the backend's existing `CORS_ALLOWED_ORIGINS`.
 
 ```text
-capacitor://mobile.boardly.proclivis.in
+https://mobile.boardly.proclivis.in,capacitor://mobile.boardly.proclivis.in
 ```
 
-The app uses this origin locally, so it needs no separate DNS record.
+The apps use these origins locally, so they need no separate DNS records.
+
+### Android
+
+Use Node.js 22 or later, JDK 21, Android SDK platform 36, and Android SDK Build Tools 36.0.0. Set `JAVA_HOME` and `ANDROID_HOME` or configure the SDK in Android Studio.
+
+```sh
+npm ci
+npm run mobile:sync:android
+npx cap open android
+```
+
+Generate a signed release APK in Android Studio with the Boardly signing key. Use the same key for updates to installations of that APK.
 
 ### iOS
 

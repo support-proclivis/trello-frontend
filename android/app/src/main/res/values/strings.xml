@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Boardly</string>
+    <string name="title_activity_main">Boardly</string>
+    <string name="package_name">in.proclivis.boardly</string>
+    <string name="custom_url_scheme">in.proclivis.boardly</string>
+</resources>
